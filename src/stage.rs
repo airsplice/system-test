@@ -179,7 +179,7 @@ impl Stage {
             if i > 0 {
                 std::thread::sleep(Duration::from_secs_f64(step.every.max(0.0)));
             }
-            self.press(step.press)?;
+            self.press(step.press, step.cue)?;
         }
         let pressed = Instant::now();
         let mut outcome = self.wait(expect, pressed, Duration::from_secs_f64(step.within.max(0.1)));
@@ -202,22 +202,56 @@ impl Stage {
         Ok(outcome)
     }
 
-    /// GO or BACK in Lighting: over OSC, as show software would, or on
-    /// its keyboard, as an operator would.
-    pub fn press(&self, press: Press) -> Result<()> {
+    /// GO or BACK in Lighting: over OSC, as show software would (to
+    /// `cue`, if the step names one), or on its keyboard, as an operator
+    /// would. Save is pressed in every tool.
+    pub fn press(&self, press: Press, cue: Option<u32>) -> Result<()> {
+        if press == Press::Save {
+            return self.save_everywhere();
+        }
         if self.keys {
             self.lighting.focus()?;
             return self.lighting.press(match press {
-                Press::Go => &[Key::Space],
                 Press::Back => &[Key::Shift, Key::Space],
+                _ => &[Key::Space],
             });
         }
-        let address = match press {
-            Press::Go => "/airsplice/lighting/go",
-            Press::Back => "/airsplice/lighting/back",
+        let address = match (press, cue) {
+            (Press::Back, _) => "/airsplice/lighting/back".to_string(),
+            (_, Some(n)) => format!("/airsplice/lighting/go/{n}"),
+            (_, None) => "/airsplice/lighting/go".to_string(),
         };
-        std::net::UdpSocket::bind("127.0.0.1:0")?.send_to(&crate::pressure::osc(address, 1.0), ("127.0.0.1", crate::rig::LIGHTING_OSC))?;
+        std::net::UdpSocket::bind("127.0.0.1:0")?.send_to(&crate::pressure::osc(&address, 1.0), ("127.0.0.1", crate::rig::LIGHTING_OSC))?;
         Ok(())
+    }
+
+    /// Watch the stage stay as `expect` says for `length`, calling
+    /// `tick` about once a second (false from it stops the watch). What
+    /// went wrong, if anything stayed wrong for longer than a film's
+    /// loop point or one late picture would explain.
+    pub fn hold(&self, expect: &Expect, length: Duration, mut tick: impl FnMut() -> bool) -> Vec<String> {
+        /// How long something has to stay wrong to count.
+        const LASTING: Duration = Duration::from_secs(6);
+        let began = Instant::now();
+        let mut wrong: Option<Instant> = None;
+        let mut found = Vec::new();
+        while began.elapsed() < length {
+            std::thread::sleep((length - began.elapsed()).min(Duration::from_secs(1)));
+            if !tick() {
+                break;
+            }
+            if !found.is_empty() {
+                continue;
+            }
+            let problems = self.problems(expect, began);
+            if problems.is_empty() {
+                wrong = None;
+            } else if wrong.get_or_insert_with(Instant::now).elapsed() >= LASTING {
+                let at = crate::report::clock((began.elapsed() - LASTING).as_secs_f64());
+                found = problems.into_iter().map(|(_, p)| format!("{at} into the hold: {p}")).collect();
+            }
+        }
+        found
     }
 
     /// Press Save in Lighting, Graphics and both Displays, one straight

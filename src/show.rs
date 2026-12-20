@@ -10,12 +10,15 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_norway::Value;
 
-/// The key pressed in Lighting.
+/// The key pressed in Lighting, or Save pressed in every tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Press {
     Go,
     Back,
+    /// Save in every tool at once, then the show file is checked. Such a
+    /// step expects nothing of the stage.
+    Save,
 }
 
 /// What Player should be sending.
@@ -112,6 +115,12 @@ pub struct Expect {
 pub struct Step {
     pub name: String,
     pub press: Press,
+    /// With `go`: the cue to go to, by number, where a plain GO would go
+    /// to the next. A long show names its cues, so one press that went
+    /// missing does not put every step after it one cue out. On
+    /// Lighting's keyboard (`--keys`) it is a plain GO all the same.
+    #[serde(default)]
+    pub cue: Option<u32>,
     /// Press it this many times, `every` seconds apart, before looking:
     /// a hand hammering the key.
     #[serde(default = "one")]
@@ -120,6 +129,16 @@ pub struct Step {
     pub every: f64,
     /// Seconds allowed for everything expected to be there.
     pub within: f64,
+    /// Seconds the show then stays like this before the next step, as a
+    /// talk or an interval would. The stage is watched all the while: it
+    /// has to stay as `expect` says.
+    #[serde(default)]
+    pub hold: f64,
+    /// After this step nothing Graphics shows is left from before it:
+    /// the step took everything out. Once Graphics has been restarted,
+    /// what it shows is judged again from such a step on.
+    #[serde(default)]
+    pub clears_graphics: bool,
     /// A fade this press starts, timed on the wire.
     #[serde(default)]
     pub fade: Option<Fade>,

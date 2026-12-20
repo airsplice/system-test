@@ -38,6 +38,7 @@ test:
   - name: GO 1 Open
     press: go              # go (Space) or back (Shift+Space), in Lighting
     within: 6              # seconds allowed
+    hold: 0                # seconds the show then stays like this, watched
     expect:
       dmx: {101: 255, 1: 1, 3: 255}       # universe 1, by address
       player: {color: '#FF0000'}          # or black, playing, sound
@@ -61,6 +62,10 @@ What the show covers:
 | Graphics to Display | OMT with transparency: a strap that fades in and out, a running clock |
 | Lighting itself | fades, a follow, tracking, BACK |
 
+A step can also name the cue to go to (`cue: 12`), so that one lost press
+does not put every later step a cue out, and `press: save` saves in every
+tool part way through. A long show uses both: see A show day.
+
 To test something else, change the show. Open it in the tools to edit it
 (they keep the `test` section), or edit the YAML.
 
@@ -73,6 +78,7 @@ this one, as `player`, `lighting`, `graphics` and `display`.
 cargo run --release -- build              # build the four tools
 cargo run --release -- run                # the show twice, about 40 seconds
 cargo run --release -- soak --for 8h      # the show over and over
+cargo run --release -- level short        # several of these in a row: see Levels
 ```
 
 | Command | Does | Stops |
@@ -81,10 +87,12 @@ cargo run --release -- soak --for 8h      # the show over and over
 | `run` | goes through the show, twice unless told | at the first step that fails |
 | `soak` | goes through the show for an hour unless told | when the time is up, or a tool exits |
 | `stress` | goes through a heavy show of its own for half an hour unless told, under pressure and with faults (see Stress) | when the time is up, or a tool exits without being killed |
+| `day` | goes through a whole show day of its own, eleven hours unless told, holding between cues as a day does (see A show day) | at the end of the day, or when a tool exits without being killed |
+| `level <name>` | runs several of the above one after another (see Levels) | at the first part that fails, unless told to keep going |
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--passes <n>` | times through the show | `run`: 2 |
+| `--passes <n>` | times through the show | `run`: 2, `day`: 1 |
 | `--for <time>` | how long to keep going: `90s`, `30m`, `8h`, `2d` | `soak`: `1h`, `stress`: `30m` |
 | `--sample <time>` | how often the tools are measured | `5s` |
 | `--show <file>` | the show | `show/show.airsplice` |
@@ -117,6 +125,84 @@ UDP port 6454 (Art-Net), UDP 8100 (Graphics' OSC) and TCP 6400 and up (OMT)
 must be free, so stop any Airsplice tools already running on the computer.
 Lighting broadcasts its DMX, so other Art-Net devices on the network will
 see the test's levels in universe 0: do not run it on a show network.
+
+## Levels
+
+A level is a set of runs, shortest first, each kept in a folder of its
+own under the level's, with a `summary.md` of them all.
+
+```sh
+cargo run --release -- level smoke
+cargo run --release -- level long --light --keep-going
+```
+
+| Level | Takes about | Runs | For |
+|---|---|---|---|
+| `smoke` | 2 minutes | the show, twice | every push |
+| `short` | 25 minutes | the show six times; the heavy show ten times, with each fault once; the show day at 120 times its speed, with three faults | before a merge |
+| `long` | 2 hours | half an hour of stress; half an hour of soak; the show day at 20 times its speed, with five faults and a receiver coming and going | every night |
+| `day` | 11.5 hours | the show, twice; then the show day as long as it is, with five faults and a receiver coming and going | before a release |
+
+| Option | Meaning |
+|---|---|
+| `--light` | the stress and day parts with 1 universe, 1280 by 720 pictures, 1 extra receiver and 300 stray packets a second: for a computer with no GPU |
+| `--keep-going` | run every part even after one has failed |
+| `--out`, `--binaries`, `--keys` | as for the other commands |
+
+The exit status is 0 only when every part passed.
+
+## A show day
+
+`soak` proves the tools can go round a short show for hours. A real day
+is different: a couple of hundred cues, each run once, with minutes of
+nothing between them. `day` writes such a show and runs it.
+
+```sh
+cargo run --release -- day                          # eleven hours
+cargo run --release -- day --speed 60               # the same day in about 25 minutes
+cargo run --release -- day --hours 3 --faults 4     # a shorter day, with faults
+```
+
+The day is half an hour of doors, then a session about every hour, then a
+goodnight and a blackout. A session is:
+
+| Step | Lighting | Player | Graphics | Held for about |
+|---|---|---|---|---|
+| House to half | the house fades down in 5 s, timed | the interval slide | everything out | 30 s |
+| Sting | dark | a short film, looping, with sound | | 20 s |
+| Speaker on | the speaker's look in 2 s, timed | the speaker's first slide | the speaker's strap and the clock | 45 s |
+| Strap out | | | strap out | 4 min |
+| Talk look, eight times | the set and sides move in 4 s | the next slide | | 3.5 min each |
+| Video roll | low | a 1080p film, looping, with sound | | 4 min |
+| Questions | house up | the first slide again | the strap again | 5 min |
+| Walk-off | full | | strap out | 1 min |
+| Interval | the interval look | the interval slide | the ticker | 4 min |
+| Interval chase | two cues that follow, and a third to rest on | | | 5 min |
+| Save | | | | |
+| Interval, settle | an 8 s fade | | | 4.5 min |
+
+Eleven hours is 11 sessions: 225 cues, a playlist of 37 entries, a strap
+for each speaker. The rig is 2 universes of dimmers in six groups (front,
+back, two sides, house, set), and a cue moves only the groups that
+change, so the cue list tracks as a real one does. Steps go to their cue
+by number.
+
+While a step holds, the stage is looked at every second: the DMX, what
+Player and Graphics send, and what the Displays show all have to stay as
+the step expects. Something wrong for more than six seconds fails the
+hold (a film's loop point or one late picture does not). The tools are
+measured through the holds as at any other time.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--hours <n>` | how long the show is, 0.25 to 48 | 11 |
+| `--speed <n>` | run the holds this many times faster. Fades, follows and films keep their own time, so a fast day is a hard run of a big show, not a long quiet one | 1 |
+| `--faults <n>` | freeze, or kill and restart, a tool this many times, spread through the day | 0 |
+| `--universes`, `--size`, `--flood`, `--viewers`, `--freeze`, `--seed` | as for `stress` | 2 universes, 1920x1080, the rest off |
+
+Growth in memory, threads and open files is judged from the start of the
+second session, when every kind of clip and graphic has been on once. A
+day too short for a second session is not judged for growth.
 
 ## Stress
 
@@ -213,9 +299,11 @@ Everything is in the run's folder:
 
 ## What fails a soak
 
+`stress` and `day` fail on the same checks.
+
 | Check | Fails when |
 |---|---|
-| Steps | any step did not reach what it expects in time |
+| Steps | any step did not reach what it expects in time, or the stage did not stay that way while the step held |
 | Tools | one exits, or its log has a panic |
 | Memory | a tool ends more than 15 % and 32 MiB above where it began |
 | Threads, open files | a tool ends more than 8 threads or 16 files above where it began |
@@ -254,6 +342,7 @@ a picture is the same point on Display's screen.
 | `x11` | Linux: presses keys with XTEST and reads a screen |
 | `mac` | macOS: posts keys to a process, reads a monitor with `screencapture`, counts a tool's windows |
 | `heavy` | makes the heavy show |
+| `day` | makes the show day |
 | `pressure` | the stray packets, the crowd of receivers and the changing data file |
 | `artnet` | hears Art-Net |
 | `omt` | watches a sender with the tools' own receiver |
@@ -269,7 +358,7 @@ the pointer has been over it, so the rig puts it there at the start.
 ```sh
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo run --release -- run
+cargo run --release -- level smoke
 ```
 
 Never run `cargo fmt`: match the surrounding style by hand, as in the

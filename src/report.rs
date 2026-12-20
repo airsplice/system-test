@@ -57,6 +57,10 @@ pub struct Record {
     /// Anything else that failed the run: a tool that exited, a panic in a
     /// log.
     pub faults: Vec<String>,
+    /// Seconds into the run before which nothing is judged for growth,
+    /// when that is later than the usual warm-up: a show day has been
+    /// through one whole session, so every kind of clip has played once.
+    pub warm: f64,
     metrics: std::io::BufWriter<std::fs::File>,
     step_log: std::io::BufWriter<std::fs::File>,
 }
@@ -74,11 +78,11 @@ fn percentile(values: &[f64], part: f64) -> f64 {
 }
 
 /// The medians of the first and last thirds of a series after its warm-up
-/// (the first minute, or tenth of the run if longer); none when too few
-/// samples are left to say.
-pub fn drift(series: &[(f64, f64)]) -> Option<(f64, f64)> {
+/// (the first minute, a tenth of the run, or `floor` seconds, whichever
+/// is longest); none when too few samples are left to say.
+pub fn drift(series: &[(f64, f64)], floor: f64) -> Option<(f64, f64)> {
     let end = series.last()?.0;
-    let warm = 60f64.max(end * 0.1);
+    let warm = 60f64.max(end * 0.1).max(floor);
     let kept: Vec<f64> = series.iter().filter(|(t, _)| *t >= warm).map(|(_, v)| *v).collect();
     if kept.len() < ENOUGH {
         return None;
@@ -93,7 +97,7 @@ impl Record {
         writeln!(metrics, "seconds,subject,measure,value")?;
         let mut step_log = std::io::BufWriter::new(std::fs::File::create(dir.join("steps.csv"))?);
         writeln!(step_log, "pass,step,seconds,passed,problems")?;
-        Ok(Record { series: BTreeMap::new(), steps: Vec::new(), injected: Vec::new(), conditions: Vec::new(), faults: Vec::new(), metrics, step_log })
+        Ok(Record { series: BTreeMap::new(), steps: Vec::new(), injected: Vec::new(), conditions: Vec::new(), faults: Vec::new(), warm: 0.0, metrics, step_log })
     }
 
     pub fn sample(&mut self, seconds: f64, subject: &str, measure: &'static str, value: f64) {
@@ -131,7 +135,7 @@ impl Record {
             let values: Vec<f64> = series.iter().map(|(_, v)| *v).collect();
             match *measure {
                 "memory_mib" | "threads" | "open_files" => {
-                    let Some((first, last)) = drift(series) else { continue };
+                    let Some((first, last)) = drift(series, self.warm) else { continue };
                     let (slack, what, unit) = match *measure {
                         "memory_mib" => (MEMORY_SLACK.max(first * MEMORY_SLACK_PART), "memory", " MiB"),
                         "threads" => (THREAD_SLACK, "threads", ""),
@@ -184,6 +188,9 @@ impl Record {
         }
 
         let _ = writeln!(r, "## Steps\n\nSeconds from the key press in Lighting to everything expected being on stage, and the median to each link on the way: the DMX on the wire, what Player and Graphics send, and what the Displays show.\n");
+        if self.steps.iter().any(|s| s.name.ends_with(", held")) {
+            let _ = writeln!(r, "A row that ends \"held\" is the time the show then stayed as it was, watched all the while; it fails if the stage stopped being as expected for more than a few seconds.\n");
+        }
         let _ = writeln!(r, "| Step | Runs | Failed | Median | 95th | Slowest | DMX | Sent | Shown |\n|---|---|---|---|---|---|---|---|---|");
         let mut names: Vec<&str> = Vec::new();
         for s in &self.steps {
@@ -235,7 +242,7 @@ impl Record {
         let _ = writeln!(r, "| Tool | Memory first, MiB | Memory last | Memory peak | Processor mean, % | Processor peak | Threads first | Threads last | Open files first | Open files last |\n|---|---|---|---|---|---|---|---|---|---|");
         let subjects: Vec<String> = self.series.keys().filter(|(_, m)| *m == "memory_mib").map(|(s, _)| s.clone()).collect();
         let pair = |subject: &str, measure: &'static str| -> (String, String) {
-            match self.series.get(&(subject.to_string(), measure)).and_then(|s| drift(s)) {
+            match self.series.get(&(subject.to_string(), measure)).and_then(|s| drift(s, self.warm)) {
                 Some((a, b)) => (format!("{a:.0}"), format!("{b:.0}")),
                 None => ("-".into(), "-".into()),
             }
