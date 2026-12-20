@@ -1,0 +1,440 @@
+//! The rig: the four tools running together as on a show computer, each
+//! with its own settings folder holding the show. On Linux each is on an
+//! X server of its own with nothing on it but that tool. On a Mac they
+//! share the desktop, and a Display is started only for a monitor it can
+//! have to itself.
+//!
+//! | Process | Does |
+//! |---|---|
+//! | lighting | sends DMX (Art-Net, broadcast) and its cues' OSC |
+//! | player | follows the DMX, shares its picture and sound over OMT |
+//! | graphics | follows the OSC, shares its picture over OMT |
+//! | display-player | shows Player's OMT full screen |
+//! | display-graphics | shows Graphics' OMT full screen |
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail};
+use serde_json::json;
+
+use crate::screen::Screen;
+use crate::show::Show;
+
+/// The port Lighting takes GO and BACK on.
+pub const LIGHTING_OSC: u16 = 8200;
+
+/// The tools, by the name of their repository and of their binary.
+pub const TOOLS: [(&str, &str); 4] = [("player", "airsplice-player"), ("lighting", "airsplice-lighting"), ("graphics", "airsplice-graphics"), ("display", "airsplice-display")];
+
+
+/// The folder holding this repository and the tools' repositories.
+pub fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+/// Where `build` puts the tools' binaries.
+pub fn default_binaries() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps/release")
+}
+
+/// Build every tool from the checkout beside this one, in release, into
+/// this repository's target folder (the tools' own are left alone).
+pub fn build() -> Result<()> {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps");
+    for (repo, _) in TOOLS {
+        let dir = workspace().join(repo);
+        if !dir.join("Cargo.toml").is_file() {
+            bail!("{} is not checked out beside this repository", dir.display());
+        }
+        eprintln!("building {repo}");
+        let status = Command::new("cargo").args(["build", "--release", "--locked", "--target-dir"]).arg(&target).current_dir(&dir).status().context("running cargo")?;
+        if !status.success() {
+            bail!("{repo} did not build");
+        }
+    }
+    Ok(())
+}
+
+pub struct Tool {
+    /// `lighting`, `player`, `graphics`, `display-player`, `display-graphics`.
+    pub name: &'static str,
+    /// Its X server, as `DISPLAY` names it.
+    pub display: String,
+    pub log: PathBuf,
+    child: Child,
+    /// Its X server, where it has one of its own.
+    server: Option<Child>,
+    /// Its process, for those watching it across a restart.
+    process: Arc<AtomicU32>,
+    /// The monitor it shows on, counted from 1; the main one where it
+    /// has none of its own.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    monitor: u32,
+    /// How to start it again.
+    command: Launch,
+    /// Times it has been started.
+    pub starts: u32,
+}
+
+/// What starting a tool takes.
+#[derive(Clone)]
+struct Launch {
+    binary: PathBuf,
+    dir: PathBuf,
+    env: Vec<(String, std::ffi::OsString)>,
+}
+
+impl Launch {
+    fn spawn(&self, log: &Path) -> Result<Child> {
+        // Added to, so a tool started again does not lose what it said
+        // before.
+        let out = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+        let mut command = Command::new(&self.binary);
+        if no_bus() {
+            command.env_remove("DBUS_SESSION_BUS_ADDRESS");
+        }
+        command.current_dir(&self.dir).env_remove("WAYLAND_DISPLAY").stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+        for (k, v) in &self.env {
+            command.env(k, v);
+        }
+        command.spawn().with_context(|| format!("starting {}", self.binary.display()))
+    }
+}
+
+impl Tool {
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// How it ended, if it has.
+    pub fn exited(&mut self) -> Option<String> {
+        self.child.try_wait().ok().flatten().map(|s| s.to_string())
+    }
+
+    fn signal(&self, signal: libc::c_int) {
+        // SAFETY: a signal to a child this process started and still owns.
+        unsafe { libc::kill(self.child.id() as i32, signal) };
+    }
+
+    /// Stop it dead for `time`, as a computer under heavy load or a
+    /// stalled disk would, then let it carry on.
+    pub fn freeze(&self, time: Duration) {
+        self.signal(libc::SIGSTOP);
+        std::thread::sleep(time);
+        self.signal(libc::SIGCONT);
+    }
+
+    /// Kill it with no warning, as a crash or a pulled plug would, and
+    /// start it again on the same screen with what it had kept.
+    pub fn restart(&mut self) -> Result<()> {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.child = self.command.spawn(&self.log)?;
+        self.process.store(self.child.id(), Ordering::Relaxed);
+        self.starts += 1;
+        Ok(())
+    }
+
+    /// Where to press its keys and read what it shows.
+    pub fn screen(&self) -> Result<Screen> {
+        #[cfg(target_os = "linux")]
+        return Screen::connect(&self.display);
+        #[cfg(target_os = "macos")]
+        return Ok(Screen::of(self.process.clone(), self.monitor));
+    }
+
+    fn stop(&mut self) {
+        // Ask first, as closing the window would, so it saves what it keeps.
+        self.signal(libc::SIGTERM);
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && self.child.try_wait().ok().flatten().is_none() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let Some(server) = &mut self.server else { return };
+        // Asked, the X server removes its socket; killed, it leaves it.
+        // SAFETY: a signal to a child this process started and still owns.
+        unsafe { libc::kill(server.id() as i32, libc::SIGTERM) };
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && server.try_wait().ok().flatten().is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = server.kill();
+        let _ = server.wait();
+        let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{}", self.display.trim_start_matches(':')));
+    }
+}
+
+pub struct Rig {
+    pub tools: Vec<Tool>,
+    /// A session bus of the rig's own, and the folder its socket is in.
+    bus: Option<(Child, PathBuf)>,
+}
+
+/// `AIRSPLICE_TEST_NO_BUS=1`: the tools get no session bus, to try how they start without one.
+fn no_bus() -> bool {
+    std::env::var_os("AIRSPLICE_TEST_NO_BUS").is_some_and(|v| v == "1")
+}
+
+#[cfg(target_os = "linux")]
+/// Start a D-Bus session bus for the tools, as a desktop has: Player
+/// offers its media controls on one. None when this session already has a
+/// bus, or `dbus-daemon` is not installed.
+fn session_bus(dir: &Path) -> Option<(Child, PathBuf, String)> {
+    if no_bus() || std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+        return None;
+    }
+    // Short, since a socket's path cannot be long.
+    let folder = std::env::temp_dir().join(format!("airsplice-system-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).ok()?;
+    let socket = folder.join("bus");
+    let config = dir.join("session-bus.conf");
+    let text = format!(
+        "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig>\n  <type>session</type>\n  <listen>unix:path={}</listen>\n  <policy context=\"default\">\n    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n    <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n</busconfig>\n",
+        socket.display()
+    );
+    std::fs::write(&config, text).ok()?;
+    let log = std::fs::File::create(dir.join("session-bus.log")).ok()?;
+    let spawned = Command::new("dbus-daemon").arg(format!("--config-file={}", config.display())).arg("--nofork").stdin(Stdio::null()).stdout(log.try_clone().ok()?).stderr(log).spawn();
+    let Ok(mut child) = spawned else {
+        eprintln!("no dbus-daemon: the tools run without a session bus");
+        return None;
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    while !socket.exists() {
+        if Instant::now() >= until || child.try_wait().ok().flatten().is_some() {
+            eprintln!("the session bus did not start; see {}", dir.join("session-bus.log").display());
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let address = format!("unix:path={}", socket.display());
+    Some((child, folder, address))
+}
+
+impl Rig {
+    pub fn has(&self, name: &str) -> bool {
+        self.tools.iter().any(|t| t.name == name)
+    }
+
+    pub fn tool(&mut self, name: &str) -> &mut Tool {
+        self.tools.iter_mut().find(|t| t.name == name).expect("a tool of the rig")
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        // Lighting first, so nothing is left following a console that has gone.
+        for t in self.tools.iter_mut().rev() {
+            t.stop();
+        }
+        if let Some((mut bus, folder)) = self.bus.take() {
+            let _ = bus.kill();
+            let _ = bus.wait();
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+fn write_json(path: &Path, v: &serde_json::Value) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(v)?).with_context(|| format!("writing {}", path.display()))
+}
+
+/// What each tool keeps between launches, written as if it had been left
+/// with the show open and its connections switched on.
+fn seed(show: &Show, config: &Path, name: &str, monitor: &str) -> Result<()> {
+    let (w, h) = show.canvas();
+    match name {
+        "lighting" => {
+            write_json(&config.join("airsplice-lighting/remote.json"), &json!({ "osc": true, "osc_port": LIGHTING_OSC }))?;
+            write_json(&config.join("airsplice-lighting/working.json"), &json!({ "file": show.path, "show": show.section("lighting"), "dirty": false }))
+        }
+        "player" => write_json(
+            &config.join("airsplice-player/session.json"),
+            &json!({
+                "playlist": show.clips,
+                "playlist_file": show.path,
+                "autoplay": false,
+                "dissolve": false,
+                "still_seconds": 0,
+                "volume": 1.0,
+                "remote": { "osc": true, "osc_port": 8000, "dmx": true, "dmx_protocol": "artnet", "dmx_universe": 0, "dmx_address": 1, "dmx_wide_clip": false, "dmx_control": true, "dmx_intensity": true, "dmx_volume": true },
+                "sharing": { "omt": true, "width": w, "height": h },
+            }),
+        ),
+        "graphics" => {
+            write_json(&config.join("airsplice-graphics/working.json"), &json!({ "file": show.path, "project": show.section("graphics"), "dirty": false }))?;
+            write_json(&config.join("airsplice-graphics/settings.json"), &json!({ "omt": true, "name": "Airsplice Graphics", "osc": true, "osc_port": 8100 }))
+        }
+        "display-player" | "display-graphics" => {
+            let source = airsplice_omt::source_name(if name == "display-player" { "Airsplice Player" } else { "Airsplice Graphics" });
+            write_json(&config.join("airsplice-display/session.json"), &json!({ "routes": { monitor: format!("omt:{source}") }, "outputs_on": true, "file": show.path }))
+        }
+        _ => bail!("no tool called {name}"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// Start an X server with nothing on it, on the first free number from
+/// `from`.
+fn x_server(from: u32, size: (u32, u32), log: &Path) -> Result<(Child, String, u32)> {
+    for n in from..from + 200 {
+        if Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() || Path::new(&format!("/tmp/.X{n}-lock")).exists() {
+            continue;
+        }
+        let out = std::fs::File::create(log)?;
+        // An Xvfb somewhere else, or one that needs options of its own.
+        let own = std::env::var("AIRSPLICE_TEST_XVFB").unwrap_or_default();
+        let mut words = own.split_whitespace();
+        let mut child = Command::new(words.next().unwrap_or("Xvfb"))
+            .arg(format!(":{n}"))
+            .args(words)
+            .args(["-screen", "0", &format!("{}x{}x24", size.0, size.1), "-nolisten", "tcp", "-noreset"])
+            .stdin(Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out)
+            .spawn()
+            .context("starting Xvfb (is it installed?)")?;
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            if Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() {
+                return Ok((child, format!(":{n}"), n));
+            }
+            if child.try_wait()?.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    bail!("could not start an X server; see {}", log.display())
+}
+
+/// A tool to start: its name in the rig, its binary, and on a Mac the
+/// monitor it gets, counted from 1, with the id the tools know it by.
+struct Place {
+    name: &'static str,
+    binary: &'static str,
+    monitor: u32,
+    id: String,
+}
+
+/// The tools to start, senders first and the console last.
+#[cfg(target_os = "linux")]
+fn places() -> Result<Vec<Place>> {
+    // The id GPUI gives the one monitor of an X server.
+    let place = |name, binary| Place { name, binary, monitor: 1, id: "00000000-0000-0000-0000-000000000000".into() };
+    Ok(vec![
+        place("player", "airsplice-player"),
+        place("graphics", "airsplice-graphics"),
+        place("display-player", "airsplice-display"),
+        place("display-graphics", "airsplice-display"),
+        place("lighting", "airsplice-lighting"),
+    ])
+}
+
+/// On a Mac a Display takes a whole monitor, so each is started only
+/// for a monitor beyond the main one: the second shows Player, the third
+/// Graphics. `AIRSPLICE_TEST_DISPLAY=main` gives the main monitor to
+/// Player's, covering the desktop for the length of the run.
+#[cfg(target_os = "macos")]
+fn places() -> Result<Vec<Place>> {
+    let monitors = crate::mac::monitors();
+    let place = |name, binary, monitor: usize| Place { name, binary, monitor: monitor as u32 + 1, id: monitors.get(monitor).and_then(|m| crate::mac::uuid(*m)).unwrap_or_default() };
+    let mut places = vec![place("player", "airsplice-player", 0), place("graphics", "airsplice-graphics", 0)];
+    if std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main") {
+        places.push(place("display-player", "airsplice-display", 0));
+    } else if monitors.len() > 1 {
+        places.push(place("display-player", "airsplice-display", 1));
+    }
+    if monitors.len() > 2 {
+        places.push(place("display-graphics", "airsplice-display", 2));
+    }
+    places.push(place("lighting", "airsplice-lighting", 0));
+    Ok(places)
+}
+
+impl Rig {
+    /// Start every tool with `show` open, keeping all they write under
+    /// `dir`.
+    pub fn start(show: &Show, binaries: &Path, dir: &Path) -> Result<Rig> {
+        for (_, binary) in TOOLS {
+            if !binaries.join(binary).is_file() {
+                bail!("{} is not built: run `cargo run --release -- build` first, or pass --binaries", binaries.join(binary).display());
+            }
+        }
+        let places = places()?;
+        let mut common: Vec<(String, std::ffi::OsString)> = vec![("RUST_BACKTRACE".into(), "1".into())];
+        if std::env::var_os("RUST_LOG").is_none() {
+            common.push(("RUST_LOG".into(), "warn".into()));
+        }
+        #[cfg(target_os = "linux")]
+        let bus = {
+            // A silent sound device: the tools play into it at the right
+            // speed of their own clocks, and nothing needs sound hardware.
+            let asound = dir.join("asound.conf");
+            let base = std::env::var_os("ALSA_CONFIG_DIR").map_or_else(|| PathBuf::from("/usr/share/alsa"), PathBuf::from).join("alsa.conf");
+            let include = if base.is_file() { format!("<{}>\n", base.display()) } else { String::new() };
+            std::fs::write(&asound, format!("{include}pcm.!default {{ type null }}\n"))?;
+            if std::env::var_os("AIRSPLICE_TEST_SOUND").is_none_or(|v| v != "system") {
+                common.push(("ALSA_CONFIG_PATH".into(), asound.into()));
+            }
+            let runtime = dir.join("runtime");
+            std::fs::create_dir_all(&runtime)?;
+            common.push(("XDG_RUNTIME_DIR".into(), runtime.into()));
+            common.push(("GPUI_X11_SCALE_FACTOR".into(), "1".into()));
+            match session_bus(dir) {
+                Some((child, folder, address)) => {
+                    common.push(("DBUS_SESSION_BUS_ADDRESS".into(), address.into()));
+                    Some((child, folder))
+                }
+                None => None,
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let bus = None;
+        let mut rig = Rig { tools: Vec::new(), bus };
+        #[cfg(target_os = "linux")]
+        let mut next = 90;
+        for Place { name, binary, monitor, id } in places {
+            let home = dir.join("home").join(name);
+            // Where each tool looks for what it keeps, under a home of
+            // its own.
+            let config = if cfg!(target_os = "macos") { home.join("Library/Application Support") } else { home.join(".config") };
+            seed(show, &config, name, &id)?;
+            let log = dir.join(format!("{name}.log"));
+            let mut env = common.clone();
+            env.push(("HOME".into(), home.clone().into()));
+            #[cfg(target_os = "linux")]
+            let (server, display) = {
+                // The screen is the size of the show's pictures, so
+                // Display shows them one pixel for one.
+                let (server, display, n) = x_server(next, show.canvas(), &dir.join(format!("{name}.xvfb.log")))?;
+                next = n + 1;
+                env.push(("DISPLAY".into(), display.clone().into()));
+                env.push(("XDG_CONFIG_HOME".into(), config.clone().into()));
+                env.push(("XDG_DATA_HOME".into(), home.join(".local/share").into()));
+                env.push(("XDG_CACHE_HOME".into(), home.join(".cache").into()));
+                (Some(server), display)
+            };
+            #[cfg(target_os = "macos")]
+            let (server, display) = (None, String::new());
+            let command = Launch { binary: binaries.join(binary), dir: dir.to_path_buf(), env };
+            let child = command.spawn(&log)?;
+            let process = Arc::new(AtomicU32::new(child.id()));
+            rig.tools.push(Tool { name, display, log, child, server, process, monitor, command, starts: 1 });
+        }
+        Ok(rig)
+    }
+}

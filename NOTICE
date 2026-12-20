@@ -1,0 +1,6 @@
+airsplice-system-test
+Copyright 2026 techiemac
+
+show/media/film.mp4 is airsplice-player's test clip
+tests/fixtures/h264_aac.mp4, made with ffmpeg from its own test sources:
+a second each of red, green and blue, with a 440 Hz tone.

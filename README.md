@@ -1,0 +1,284 @@
+# airsplice-system-test
+
+Runs the four Airsplice tools together, with one show open in all of them,
+and checks what reaches the stage. It can also keep the show running for
+hours and watch what the tools use (a soak test).
+
+```
+Lighting ──DMX (Art-Net)──▶ Player ───OMT──▶ Display
+    │
+    └────OSC────────────▶ Graphics ──OMT──▶ Display
+```
+
+The test sends GO and BACK to Lighting over OSC, as show software would
+(or presses them on its keyboard with `--keys`, as an operator would),
+and after each checks:
+
+| What | How it is read |
+|---|---|
+| The DMX Lighting sends | an Art-Net listener beside Player's |
+| What Player and Graphics send | the tools' own OMT receiver (`airsplice-omt`) |
+| What each Display shows | its screen |
+| That every tool is still running | its process, and its log for panics |
+
+The tools are the real binaries, unchanged. Nothing is mocked and the test
+has no back door into them: it writes the settings each tool keeps between
+launches, starts them, presses keys and watches.
+
+## The show
+
+`show/show.airsplice` is the whole show in one file, as the tools share
+it: Player's playlist, Graphics' project, Lighting's patch and cues, and
+Display's section. A `test` section beside them says what should be on
+stage after each key press:
+
+```yaml
+test:
+  steps:
+  - name: GO 1 Open
+    press: go              # go (Space) or back (Shift+Space), in Lighting
+    within: 6              # seconds allowed
+    expect:
+      dmx: {101: 255, 1: 1, 3: 255}       # universe 1, by address
+      player: {color: '#FF0000'}          # or black, playing, sound
+      graphics:
+      - {at: [200, 610], color: '#2ED3C2'}
+      - {at: [1120, 60], clear: true}
+```
+
+`player` and `graphics` are checked twice: in what the tool sends over
+OMT, and on the screen of the Display showing it. A step passes when
+everything it expects is there at once, and its time is from the key press
+to that moment.
+
+What the show covers:
+
+| Link | Carried by |
+|---|---|
+| Lighting to Player | DMX: an Airsplice Player fixture picks the clip, its mode, and the picture's level |
+| Lighting to Graphics | the cues' OSC: take, take out on a layer, all out |
+| Player to Display | OMT: stills, a looping film with sound, black |
+| Graphics to Display | OMT with transparency: a strap that fades in and out, a running clock |
+| Lighting itself | fades, a follow, tracking, BACK |
+
+To test something else, change the show. Open it in the tools to edit it
+(they keep the `test` section), or edit the YAML.
+
+## Running it
+
+It runs on Linux, and is written for macOS (see On a Mac). The four tools' repositories must be checked out beside
+this one, as `player`, `lighting`, `graphics` and `display`.
+
+```sh
+cargo run --release -- build              # build the four tools
+cargo run --release -- run                # the show twice, about 40 seconds
+cargo run --release -- soak --for 8h      # the show over and over
+```
+
+| Command | Does | Stops |
+|---|---|---|
+| `build` | builds the tools in release into `target/apps`, leaving their own `target` folders alone | |
+| `run` | goes through the show, twice unless told | at the first step that fails |
+| `soak` | goes through the show for an hour unless told | when the time is up, or a tool exits |
+| `stress` | goes through a heavy show of its own for half an hour unless told, under pressure and with faults (see Stress) | when the time is up, or a tool exits without being killed |
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--passes <n>` | times through the show | `run`: 2 |
+| `--for <time>` | how long to keep going: `90s`, `30m`, `8h`, `2d` | `soak`: `1h`, `stress`: `30m` |
+| `--sample <time>` | how often the tools are measured | `5s` |
+| `--show <file>` | the show | `show/show.airsplice` |
+| `--binaries <dir>` | where the tools' binaries are | `target/apps/release` |
+| `--out <dir>` | where the run is kept | `runs/<date and time>` |
+| `--keys` | press GO and BACK on Lighting's keyboard, not over OSC | OSC |
+
+The exit status is 0 when the run passed, 1 when it failed and 2 when it
+could not be run. Ctrl+C ends a run early and still writes its report.
+
+### What it needs
+
+Besides what the tools need to build (see `player/xtask/linux.Dockerfile`):
+
+| Package (Debian, Ubuntu) | For |
+|---|---|
+| `xvfb` | an X server for each tool, with no screen |
+| `mesa-vulkan-drivers` | a software GPU, where there is no real one |
+| `dbus-daemon` | a session bus; without one Player's media controls panic a thread, which fails the run |
+| a font, such as `fonts-dejavu-core` | the tools' text |
+
+No sound card is needed: the tools play into a silent device. Set
+`AIRSPLICE_TEST_SOUND=system` to use the computer's own.
+`AIRSPLICE_TEST_NO_BUS=1` starts no session bus and hides any the
+computer has, to try the tools as they start on a machine without one.
+`AIRSPLICE_TEST_XVFB` names another Xvfb, with any options it needs.
+`RUST_LOG` is passed to the tools (`warn` unless set).
+
+UDP port 6454 (Art-Net), UDP 8100 (Graphics' OSC) and TCP 6400 and up (OMT)
+must be free, so stop any Airsplice tools already running on the computer.
+Lighting broadcasts its DMX, so other Art-Net devices on the network will
+see the test's levels in universe 0: do not run it on a show network.
+
+## Stress
+
+`run` and `soak` use a small show, gently: a handful of channels, one key
+press every few seconds, nothing else on the network. `stress` is the
+opposite. Every pass ends with all the tools saving the show at once, as
+`run` and `soak` do too.
+
+```sh
+cargo run --release -- stress                 # half an hour
+cargo run --release -- stress --for 8h --faults 5
+cargo run --release -- stress --universes 1 --size 1280x720 --viewers 1   # a small computer
+```
+
+| Pressure | What it does | Option | Default |
+|---|---|---|---|
+| A heavy show | dimmers filling whole universes, all moving in every cue; a 1080p film with sound; graphics on four layers with a clock, a ticker and a data field; a chase of cues that follow each other | `--universes <n>`, `--size <WxH>` | 4 universes (1,948 dimmers), 1920x1080 |
+| Hammering | GO and BACK pressed 12 and 16 times, 40 ms apart; the show must still end on the right cue | in the show | |
+| Stray packets | OSC to Player's, Graphics' and Lighting's ports and Art-Net on universes nothing listens to: well formed, malformed and plain noise | `--flood <a second>` | 600 to each |
+| A crowd | extra OMT receivers on Player and on Graphics, connecting and leaving every few seconds | `--viewers <n>` | 3 on each |
+| A changing data file | the CSV behind a graphic rewritten five times a second | with the heavy show | on |
+| Faults | part way through a pass, a tool is frozen (as a stalled disk would) or killed without warning and started again; the stage must come back as it was | `--faults <passes>`, `--freeze <time>` | every 2 passes, 3 s |
+
+Faults go round the tools in turn: freeze Player, restart the Display
+showing Player, freeze Lighting, restart Player, freeze Graphics, and so
+on, ten kinds in all, so a run needs 10 passes with `--faults 1` (20 with
+the default) to try each once. After a fault the test waits up to 45
+seconds for everything the current step expects, and records how long it
+took. A killed Graphics has nothing on air until cues take it again, so
+what it shows is not judged for the rest of that pass.
+
+`--seed <n>` repeats the same strays and the same comings and goings.
+The pressure options also work with `soak`, where each is off unless
+given: `soak --for 8h --flood 600` is a long run of the small show in a
+noisy network.
+
+The heavy show also times two fades on the wire, from the first DMX
+level that moves to the last, and fails a step whose fade is more than
+0.3 s from the cue's time or steps backwards.
+
+A pass that goes wrong leaves the stage somewhere the next does not
+start from. The test then presses BACK to before the first cue and takes
+all graphics out, so one failure is one failure and not every pass after
+it. The report says how often it had to.
+
+## On a Mac
+
+Written, type-checked, and not yet run on a Mac. Expect to fix things
+the first time; the list at the end says where I would look first.
+
+```sh
+cargo run --release -- build
+cargo run --release -- run
+```
+
+| Difference from Linux | Why |
+|---|---|
+| The tools open on your desktop, and sound plays | there is no spare screen to give each one |
+| macOS asks for two permissions for the terminal you run it from (System Settings > Privacy & Security): Screen Recording, and Accessibility | to read what a monitor shows, and to press Save in the tools |
+| Without Accessibility the run goes ahead, and the tools are not asked to save; `--keys` needs it | GO and BACK go over OSC, which needs no permission |
+| A Display is started only for a monitor beyond the main one: the second shows Player, the third Graphics | a Display fills a whole monitor |
+| With one monitor, what the Displays show is not checked; `AIRSPLICE_TEST_DISPLAY=main` gives it to Player's Display for the length of the run | as above |
+| Save is Command+S | the tools' own shortcut there |
+
+Save goes to each tool's process (`CGEventPostToPid`), so the test does
+not need a tool in front and you can keep working, though anything you
+type into a tool's window lands in the show.
+
+Unknowns, most likely first:
+
+1. Whether the test's Art-Net listener can share port 6454 with Player
+   on macOS, where two programs on one port need `SO_REUSEPORT` from
+   both. If the test says "no DMX from Lighting", this is why.
+2. Whether a key posted to a process reaches GPUI's key bindings when
+   the tool is not the front app. Only Save and `--keys` depend on it.
+3. Whether a tool started with `HOME` moved finds its settings in
+   `Library/Application Support` under it.
+4. Processor time on Apple's processors, which is counted in the
+   clock's ticks and converted.
+
+## What a run keeps
+
+Everything is in the run's folder:
+
+| File | Holds |
+|---|---|
+| `report.md` | the verdict, each step's times, and what the tools used |
+| `steps.csv` | every step: pass, name, seconds, whether it passed, what was wrong |
+| `metrics.csv` | every sample: seconds, subject, measure, value |
+| `<tool>.log` | what each tool logged |
+| `failed-NN-...png` | for the first ten failed steps, every Display's and Lighting's screen and the latest OMT pictures |
+| `end-...png` | the same, when the run ended |
+| `home/<tool>/` | each tool's settings folder, as it left it |
+
+## What fails a soak
+
+| Check | Fails when |
+|---|---|
+| Steps | any step did not reach what it expects in time |
+| Tools | one exits, or its log has a panic |
+| Memory | a tool ends more than 15 % and 32 MiB above where it began |
+| Threads, open files | a tool ends more than 8 threads or 16 files above where it began |
+| DMX | fewer than 30 packets a second on average, or silence for more than a second |
+| OMT | the connection to Player or Graphics is lost, other than by a fault the test made |
+| Faults | the stage did not come back within 45 seconds of one |
+| The show file | after every tool saved it, it no longer opens, lost a section's contents, or lacks Display's monitors |
+
+"Began" and "ends" are the medians of the first and last thirds of the
+run, after a warm-up of a minute or a tenth of the run, whichever is
+longer. A run with fewer than 12 samples after the warm-up is not judged
+for growth, so a soak wants ten minutes at least, and hours to find a slow
+leak.
+
+The report gives processor use and how often OMT pictures arrive without
+judging them: both depend on the computer, and pictures are only sent when
+they change.
+
+## Reading the numbers
+
+The rig runs the tools on X servers with no GPU unless the computer has
+one Vulkan can use, so processor figures there are the cost of drawing in
+software, not what a show computer would see. Growth over time, lost
+connections and failed steps mean the same anywhere.
+
+The pictures are 1280 by 720, the size of the rig's screens, so a point in
+a picture is the same point on Display's screen.
+
+## How it works
+
+| Module | Does |
+|---|---|
+| `show` | reads the show and its `test` section; turns each tool's section into the state that tool keeps between launches |
+| `rig` | builds the tools; starts an X server and a settings folder for each, a session bus, and the tools |
+| `screen` | the keys, and whichever of the next two fits the computer |
+| `x11` | Linux: presses keys with XTEST and reads a screen |
+| `mac` | macOS: posts keys to a process, reads a monitor with `screencapture`, counts a tool's windows |
+| `heavy` | makes the heavy show |
+| `pressure` | the stray packets, the crowd of receivers and the changing data file |
+| `artnet` | hears Art-Net |
+| `omt` | watches a sender with the tools' own receiver |
+| `stage` | one step: the key press, and what is not yet as expected |
+| `procs` | a tool's memory, processor time, threads and open files: from `/proc`, or on a Mac from the system's process information |
+| `report` | the samples, the steps, the verdict and the report |
+
+On an X server with no window manager a tool's window draws nothing until
+the pointer has been over it, so the rig puts it there at the start.
+
+## Before a push
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo run --release -- run
+```
+
+Never run `cargo fmt`: match the surrounding style by hand, as in the
+tools' repositories.
+
+## Not yet
+
+- Windows.
+- MIDI Show Control, Syphon and Spout between the tools.
+- Pulling a network cable: everything here is on one computer.
+- An operator's hands in the other tools while the show runs: the
+  only GO, BACK and Save are asked for.

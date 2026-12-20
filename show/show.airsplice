@@ -1,0 +1,198 @@
+# The show the system test runs: every tool's part in one file, and under
+# `test` what should be on stage after each key press. The tools keep
+# sections they do not know, so `test` survives a save from any of them.
+version: 1
+player:
+  version: 1
+  playlist:
+    entries:
+    - media/red.png
+    - media/film.mp4
+    - media/blue.png
+graphics:
+  version: 1
+  width: 1280
+  height: 720
+  templates:
+  - id: strap
+    name: Strap
+    layers:
+    - name: Bar
+      shape:
+        fill:
+          solid: '#2ED3C2FF'
+      frame: {x: 80, y: 560, w: 640, h: 100}
+      in: {kind: fade, duration: 0.3, easing: linear}
+      out: {kind: fade, duration: 0.3, easing: linear}
+    - name: Name
+      text:
+        text: '{Name}'
+        style: {size: 40, weight: 700, color: '#10141CFF', align: left, valign: middle}
+      frame: {x: 400, y: 570, w: 300, h: 80}
+    fields:
+    - name: Name
+      default: Name
+  - id: bug
+    name: Bug
+    layers:
+    - name: Block
+      shape:
+        fill:
+          solid: '#FFB000FF'
+      frame: {x: 1080, y: 40, w: 160, h: 80}
+    - name: Running
+      clock:
+        clock:
+          count_up: {format: 'mm:ss.f'}
+        style: {size: 28, weight: 700, color: '#10141CFF', align: right, valign: middle}
+      frame: {x: 1160, y: 50, w: 70, h: 60}
+  rundown:
+  - id: 1
+    name: Ada Lovelace
+    template: strap
+    fields:
+      Name: Ada Lovelace
+    layer: 1
+  - id: 2
+    name: Clock
+    template: bug
+    layer: 2
+lighting:
+  version: 1
+  output:
+    protocol: artnet
+    # Graphics' port: the cues' OSC takes graphics. Player follows DMX.
+    osc_host: 127.0.0.1
+    osc_port: 8100
+    msc_device: 127
+    msc_format: all
+  patch:
+  - {channel: 1, name: Front L, type: airsplice/dimmer, mode: 1 channel, at: {dmx: {universe: 1, address: 101}}}
+  - {channel: 2, name: Front C, type: airsplice/dimmer, mode: 1 channel, at: {dmx: {universe: 1, address: 102}}}
+  - {channel: 3, name: Front R, type: airsplice/dimmer, mode: 1 channel, at: {dmx: {universe: 1, address: 103}}}
+  - {channel: 50, name: Player, type: airsplice/player, mode: 4 channels, at: {dmx: {universe: 1, address: 1}}}
+  cues:
+  - number: 1
+    label: Open
+    fade: 1
+    moves:
+      1: {Intensity: 1}
+      2: {Intensity: 1}
+      3: {Intensity: 1}
+      50: {Clip: 0.003922, Intensity: 1}
+    osc: /airsplice/graphics/take/1
+  - number: 2
+    label: Film
+    fade: 0
+    moves:
+      1: {Intensity: 0.5}
+      2: {Intensity: 0.5}
+      3: {Intensity: 0.5}
+      50: {Clip: 0.007843, Control: 0.2745}
+    osc: /airsplice/graphics/take/2
+  - number: 3
+    label: Dim
+    fade: 1
+    follow: 2
+    moves:
+      50: {Clip: 0.011765, Control: 0, Intensity: 0.5}
+    osc: /airsplice/graphics/out/1
+  - number: 4
+    label: Blackout
+    fade: 1
+    moves:
+      1: {Intensity: 0}
+      2: {Intensity: 0}
+      3: {Intensity: 0}
+      50: {Clip: 0, Intensity: 0}
+    osc: /airsplice/graphics/out
+  types:
+  - key: airsplice/dimmer
+    manufacturer: ''
+    model: Dimmer
+    modes:
+    - name: 1 channel
+      protocol: dmx
+      controls:
+      - {name: Intensity, attribute: intensity, dmx: [1], default: 0}
+  - key: airsplice/player
+    manufacturer: Airsplice
+    model: Player
+    modes:
+    - name: 4 channels
+      protocol: dmx
+      controls:
+      - {name: Clip, attribute: clip, dmx: [1], default: 0}
+      - name: Control
+        attribute: media-control
+        dmx: [2]
+        default: 0
+        ranges:
+        - {from: 0, to: 9, label: Playlist}
+        - {from: 10, to: 49, label: 'Once, hold'}
+        - {from: 50, to: 89, label: Loop}
+        - {from: 90, to: 129, label: 'Once, black'}
+        - {from: 130, to: 169, label: Pause}
+        - {from: 170, to: 209, label: Stop}
+      - {name: Intensity, attribute: intensity, dmx: [3], default: 0}
+      - {name: Volume, attribute: volume, dmx: [4], default: 255}
+display:
+  version: 1
+  outputs_on: true
+test:
+  # Every step presses a key in Lighting and waits, at most `within`
+  # seconds, for all of `expect` to hold. `dmx` is universe 1 by address.
+  # `player` and `graphics` are what each sends over OMT, and what the
+  # Display watching it then shows. Points are in the 1280 by 720 picture.
+  steps:
+  - name: GO 1 Open
+    press: go
+    within: 6
+    expect:
+      dmx: {101: 255, 102: 255, 103: 255, 1: 1, 3: 255}
+      player: {color: '#FF0000'}
+      graphics:
+      - {at: [200, 610], color: '#2ED3C2'}
+      - {at: [1120, 60], clear: true}
+  - name: GO 2 Film
+    press: go
+    within: 6
+    expect:
+      dmx: {101: 128, 102: 128, 103: 128, 1: 2, 2: 70, 3: 255}
+      player: {playing: true, sound: true}
+      graphics:
+      - {at: [200, 610], color: '#2ED3C2'}
+      - {at: [1120, 60], color: '#FFB000'}
+  - name: GO 3 Dim, then 4 follows
+    press: go
+    within: 10
+    expect:
+      dmx: {101: 0, 102: 0, 103: 0, 1: 0, 3: 0}
+      player: {black: true}
+      graphics:
+      - {at: [200, 610], clear: true}
+      - {at: [1120, 60], clear: true}
+  - name: BACK to 3
+    press: back
+    within: 6
+    expect:
+      dmx: {101: 128, 1: 3, 2: 0, 3: 128}
+      player: {color: '#000080'}
+  - name: BACK to 2
+    press: back
+    within: 6
+    expect:
+      dmx: {101: 128, 1: 2, 2: 70, 3: 255}
+      player: {playing: true, sound: true}
+  - name: BACK to 1
+    press: back
+    within: 6
+    expect:
+      dmx: {101: 255, 1: 1, 3: 255}
+      player: {color: '#FF0000'}
+  - name: BACK to nothing
+    press: back
+    within: 6
+    expect:
+      dmx: {101: 0, 102: 0, 103: 0, 1: 0, 3: 0}
+      player: {black: true}
