@@ -1,0 +1,96 @@
+name: System test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # A soak, started by hand: Actions > System test > Run workflow.
+  workflow_dispatch:
+    inputs:
+      soak:
+        description: "How long to soak for (30m, 4h; a job may run 6 hours at most). Empty runs the plain test."
+        required: false
+        default: ""
+      stress:
+        description: "How long to stress for (30m, 2h), in place of a soak. The hosted runner has no GPU and few cores, so this runs the lighter load."
+        required: false
+        default: ""
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  system-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      # This repository and the four tools, side by side, as on a
+      # developer's computer: the tools build against ../player.
+      - uses: actions/checkout@v4
+        with:
+          path: system-test
+      - uses: actions/checkout@v4
+        with:
+          repository: airsplice/player
+          path: player
+      - uses: actions/checkout@v4
+        with:
+          repository: airsplice/lighting
+          path: lighting
+      - uses: actions/checkout@v4
+        with:
+          repository: airsplice/graphics
+          path: graphics
+      - uses: actions/checkout@v4
+        with:
+          repository: airsplice/display
+          path: display
+      - name: Install Rust
+        working-directory: system-test
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            system-test
+            system-test/target/apps
+      # The tools' build libraries, then what the rig needs to run them
+      # with no screen, GPU or sound card: Xvfb, a software Vulkan GPU, a
+      # session bus and a font.
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
+            libx11-xcb-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev libclang-dev \
+            xvfb mesa-vulkan-drivers dbus-daemon fonts-dejavu-core
+      - name: Clippy and unit tests
+        working-directory: system-test
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build the tools
+        working-directory: system-test
+        run: cargo run --release --locked -- build
+      - name: Run the show
+        if: ${{ github.event.inputs.soak == '' && github.event.inputs.stress == '' }}
+        working-directory: system-test
+        run: cargo run --release --locked -- run
+      # The times go through the environment, not into the script, so
+      # what is typed into the form cannot be run as a command.
+      - name: Soak
+        if: ${{ github.event.inputs.soak != '' }}
+        working-directory: system-test
+        env:
+          LENGTH: ${{ github.event.inputs.soak }}
+        run: cargo run --release --locked -- soak --for "$LENGTH"
+      - name: Stress
+        if: ${{ github.event.inputs.stress != '' }}
+        working-directory: system-test
+        env:
+          LENGTH: ${{ github.event.inputs.stress }}
+        run: cargo run --release --locked -- stress --for "$LENGTH" --universes 1 --size 1280x720 --viewers 1 --flood 300
+      - name: Keep the run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run
+          path: system-test/runs
