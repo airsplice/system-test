@@ -5,7 +5,9 @@
 //! what the tools use. `stress` does it with a heavy show, under a flood
 //! of stray packets and a crowd of receivers, while freezing, killing and
 //! restarting the tools. `day` runs a whole show day, eleven hours of it
-//! by default, with the long holds between cues that a day has. `level`
+//! by default, with the long holds between cues that a day has.
+//! `festival` runs a festival day: a big rig of real fixtures, act after
+//! act of fast cue stacks, and long films in every codec. `level`
 //! runs several of these in a row, from a smoke test to the full day.
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -14,6 +16,8 @@ mod artnet;
 mod day;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod heavy;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod festival;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -67,6 +71,7 @@ mod app {
 
     use crate::artnet::{self, Dmx};
     use crate::day;
+    use crate::festival;
     use crate::heavy;
     use crate::omt::Watch;
     use crate::pressure::{Plan, Pressure};
@@ -88,6 +93,9 @@ commands:
                    killed and restarted along the way
   day              a whole show day: eleven hours of sessions, with the
                    time between cues that a day has, watched throughout
+  festival         a festival day: act after act of ten songs, on a rig
+                   of moving lights, LED pars and pixel tubes, with a
+                   long film in a different codec for each act
   level <name>     several of the above in a row:
                      smoke  about 2 minutes: the show, twice
                      short  about 25 minutes: the show, the heavy show
@@ -97,6 +105,8 @@ commands:
                             soak, and the day at 20 times its speed
                      day    about 11.5 hours: the show, then the day as
                             long as it is
+                     festival  about 12 hours: the show, then the
+                            festival as long as it is
 
 options for run, soak, stress and day:
   --passes <n>     times through the show (run: 2, day: 1)
@@ -123,12 +133,22 @@ options for stress (each also works with soak, where it is off unless given):
   --seed <n>       what the strays and the comings and goings are drawn
                    from, to repeat a run (1)
 
-options for day (it takes those of stress too, all off unless given, with
-2 universes; its --faults <n> is n faults spread through the day):
+options for day and festival (they take those of stress too, all off
+unless given, with 2 universes for day and 16 for festival; their
+--faults <n> is n faults spread through the day):
   --hours <n>      how long the show is (11)
   --speed <n>      run its holds this many times faster (1). Fades and
                    films keep their own time, about a quarter of an hour
                    in all, so 11 hours at 60 take about 25 minutes
+  --film <time>    festival: how long each film is (as long as a set
+                   lasts at this speed, an hour at most). Films are made
+                   with ffmpeg the first time and kept in target/media
+  --sacn           festival: the lights over sACN (multicast), not Art-Net
+  --screens        festival: a bigger rig, with more than one screen feed: a
+                   second Player (OSC 8001, DMX address 11, patched as
+                   channel 51) playing another film in each set, a Display
+                   for it, and a second Display for the first Player. Eight
+                   tools in all, with the new ones in the faults too
 
 options for level:
   --light          a lighter load for the stress and day parts (1 universe,
@@ -188,6 +208,14 @@ options for level:
         Soak,
         Stress,
         Day,
+        Festival,
+    }
+
+    impl Mode {
+        /// One long pass of a show with a day's holds in it.
+        fn is_day(self) -> bool {
+            matches!(self, Mode::Day | Mode::Festival)
+        }
     }
 
     struct Options {
@@ -208,6 +236,12 @@ options for level:
         keys: bool,
         hours: f64,
         speed: f64,
+        /// Seconds of each festival film; none for as long as a set.
+        film: Option<Duration>,
+        /// The festival's lights over sACN.
+        sacn: bool,
+        /// The festival with a second Player and two more Displays.
+        screens: bool,
     }
 
     fn options(mode: Mode, args: &[String]) -> Result<Options> {
@@ -220,7 +254,11 @@ options for level:
             show: None,
             binaries: rig::default_binaries(),
             out: None,
-            universes: if mode == Mode::Day { 2 } else { 4 },
+            universes: match mode {
+                Mode::Day => 2,
+                Mode::Festival => 16,
+                _ => 4,
+            },
             size: (1920, 1080),
             flood: if stress { 600 } else { 0 },
             viewers: if stress { 3 } else { 0 },
@@ -230,6 +268,9 @@ options for level:
             keys: false,
             hours: 11.0,
             speed: 1.0,
+            film: None,
+            sacn: false,
+            screens: false,
         };
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -237,13 +278,30 @@ options for level:
                 o.keys = true;
                 continue;
             }
+            if flag == "--sacn" {
+                if mode != Mode::Festival {
+                    bail!("--sacn is for festival\n\n{USAGE}");
+                }
+                o.sacn = true;
+                continue;
+            }
+            if flag == "--screens" {
+                if mode != Mode::Festival {
+                    bail!("--screens is for festival\n\n{USAGE}");
+                }
+                o.screens = true;
+                continue;
+            }
             let mut value = || it.next().with_context(|| format!("{flag} needs a value"));
             let pressure = matches!(flag.as_str(), "--universes" | "--size" | "--flood" | "--viewers" | "--faults" | "--freeze" | "--seed");
             if pressure && mode == Mode::Run {
                 bail!("{flag} is for soak, stress and day\n\n{USAGE}");
             }
-            if matches!(flag.as_str(), "--hours" | "--speed") && mode != Mode::Day {
-                bail!("{flag} is for day\n\n{USAGE}");
+            if matches!(flag.as_str(), "--hours" | "--speed") && !mode.is_day() {
+                bail!("{flag} is for day and festival\n\n{USAGE}");
+            }
+            if flag == "--film" && mode != Mode::Festival {
+                bail!("{flag} is for festival\n\n{USAGE}");
             }
             match flag.as_str() {
                 "--passes" => o.passes = Some(value()?.parse().context("--passes takes a whole number")?),
@@ -260,6 +318,7 @@ options for level:
                 "--freeze" => o.freeze = duration(value()?)?,
                 "--seed" => o.seed = value()?.parse().context("--seed takes a whole number")?,
                 "--hours" => o.hours = value()?.parse().ok().filter(|h| (0.25..=48.0).contains(h)).context("--hours takes 0.25 to 48")?,
+                "--film" => o.film = Some(duration(value()?)?.clamp(Duration::from_secs(10), Duration::from_secs(4 * 3600))),
                 "--speed" => o.speed = value()?.parse().ok().filter(|s| (1.0..=10000.0).contains(s)).context("--speed takes 1 to 10000")?,
                 other => bail!("unknown option {other}\n\n{USAGE}"),
             }
@@ -269,7 +328,7 @@ options for level:
                 Mode::Run => o.passes = Some(2),
                 Mode::Soak => o.length = Some(Duration::from_secs(3600)),
                 Mode::Stress => o.length = Some(Duration::from_secs(1800)),
-                Mode::Day => o.passes = Some(1),
+                Mode::Day | Mode::Festival => o.passes = Some(1),
             }
         }
         Ok(o)
@@ -283,6 +342,7 @@ options for level:
             Some("soak") => run(&options(Mode::Soak, &args[1..])?),
             Some("stress") => run(&options(Mode::Stress, &args[1..])?),
             Some("day") => run(&options(Mode::Day, &args[1..])?),
+            Some("festival") => run(&options(Mode::Festival, &args[1..])?),
             Some("level") => level(&args[1..]),
             _ => {
                 eprint!("{USAGE}");
@@ -302,6 +362,7 @@ options for level:
             "short" => vec![("show", vec!["run", "--passes", "6"]), ("stress", stress(&["--passes", "10", "--faults", "1"])), ("day", day(&["--speed", "120", "--faults", "3"]))],
             "long" => vec![("stress", stress(&["--for", "30m"])), ("soak", vec!["soak", "--for", "30m"]), ("day", day(&["--speed", "20", "--faults", "5", "--viewers", "1"]))],
             "day" => vec![("show", vec!["run", "--passes", "2"]), ("day", day(&["--faults", "5", "--viewers", "1"]))],
+            "festival" => vec![("show", vec!["run", "--passes", "2"]), ("festival", [&["festival", "--faults", "8", "--viewers", "2", "--flood", "100"][..], if light { &["--universes", "4", "--size", "1280x720"] } else { &[] }].concat())],
             _ => return None,
         })
     }
@@ -309,7 +370,7 @@ options for level:
     /// Run a level: each of its parts as a run of its own, one after
     /// another, each kept in a folder of its own, and a summary of them.
     fn level(args: &[String]) -> Result<bool> {
-        let Some(name) = args.first() else { bail!("level needs a name: smoke, short, long or day\n\n{USAGE}") };
+        let Some(name) = args.first() else { bail!("level needs a name: smoke, short, long, day or festival\n\n{USAGE}") };
         let (mut light, mut keep_going, mut out, mut passed_on) = (false, false, None, Vec::new());
         let mut it = args[1..].iter();
         while let Some(flag) = it.next() {
@@ -322,7 +383,7 @@ options for level:
                 other => bail!("unknown option for level: {other}\n\n{USAGE}"),
             }
         }
-        let parts = parts(name, light).with_context(|| format!("no level called {name}: there are smoke, short, long and day"))?;
+        let parts = parts(name, light).with_context(|| format!("no level called {name}: there are smoke, short, long, day and festival"))?;
         let dir = out.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("runs").join(format!("{}-{name}", stamp())));
         std::fs::create_dir_all(&dir)?;
         // SAFETY: the handler only stores to an atomic. The part running
@@ -385,12 +446,15 @@ options for level:
         record.sample(t, "lighting", "dmx_packets_a_second", c.rate);
         record.sample(t, "lighting", "dmx_longest_gap_s", c.longest_gap.as_secs_f64());
         record.sample(t, "lighting", "dmx_late_packets", c.late as f64);
-        for (name, watch) in [("player", &stage.player), ("graphics", &stage.graphics)] {
+        for (name, watch) in stage.watches() {
             let f = watch.take_flow();
             record.sample(t, name, "omt_pictures_a_second", f.pictures_a_second);
             record.sample(t, name, "omt_longest_gap_s", f.longest_gap.as_secs_f64());
             record.sample(t, name, "omt_skipped_pictures", f.skipped as f64);
             record.sample(t, name, "omt_losses", f.losses as f64);
+            if watch.hears_sound() {
+                record.sample(t, name, "omt_sound_loudness", watch.loudness().unwrap_or(0.0) as f64);
+            }
         }
         all_there
     }
@@ -494,6 +558,31 @@ options for level:
         Restart,
     }
 
+    /// The faults, in the order they are done: with `screens`, longer, with
+    /// the second Player and the new Displays among the first of them.
+    fn faults(screens: bool) -> &'static [(Kind, &'static str)] {
+        if screens { &FAULTS_WITH_SCREENS } else { &FAULTS }
+    }
+
+    const FAULTS_WITH_SCREENS: [(Kind, &str); 16] = [
+        (Kind::Freeze, "player"),
+        (Kind::Restart, "display-player"),
+        (Kind::Freeze, "player-2"),
+        (Kind::Freeze, "lighting"),
+        (Kind::Restart, "display-player-2"),
+        (Kind::Restart, "player"),
+        (Kind::Restart, "player-2"),
+        (Kind::Freeze, "graphics"),
+        (Kind::Restart, "display-player-b"),
+        (Kind::Restart, "display-graphics"),
+        (Kind::Freeze, "display-player"),
+        (Kind::Freeze, "display-player-2"),
+        (Kind::Restart, "graphics"),
+        (Kind::Freeze, "display-player-b"),
+        (Kind::Freeze, "display-graphics"),
+        (Kind::Restart, "lighting"),
+    ];
+
     const FAULTS: [(Kind, &str); 10] = [
         (Kind::Freeze, "player"),
         (Kind::Restart, "display-player"),
@@ -521,6 +610,10 @@ options for level:
         // The tools get a copy of the show to open and save to.
         let show_path = match (&o.show, o.mode) {
             (None, Mode::Stress) => heavy::write(heavy::Load { universes: o.universes, size: o.size }, &here.join("show/media"), &dir.join("show"))?,
+            (None, Mode::Festival) => {
+                let film = o.film.map_or_else(|| festival::film_seconds(o.hours, o.speed), |f| f.as_secs_f64());
+                festival::write(festival::Plan { hours: o.hours, universes: o.universes, size: o.size, film, sacn: o.sacn, screens: o.screens }, &here.join("target/media"), &dir.join("show"))?
+            }
             (None, Mode::Day) => day::write(day::Plan { hours: o.hours, universes: o.universes, size: o.size }, &here.join("show/media"), &dir.join("show"))?,
             (given, _) => {
                 let original = given.clone().unwrap_or_else(|| here.join("show/show.airsplice")).canonicalize().context("the show")?;
@@ -536,31 +629,42 @@ options for level:
         }
 
         // Listening before Lighting starts, so its first packet is heard.
-        let dmx = Dmx::listen(artnet::PORT)?;
+        let sacn = show.section("lighting")["output"]["protocol"] == "sacn";
+        let dmx = if sacn {
+            let highest = show.section("lighting")["patch"].as_array().into_iter().flatten().filter_map(|f| f["at"]["dmx"]["universe"].as_u64()).max().unwrap_or(1);
+            Dmx::listen_sacn(highest as u16)?
+        } else {
+            Dmx::listen(artnet::PORT)?
+        };
         let discovery = Arc::new(Mutex::new(airsplice_omt::Discovery::start().context("starting OMT discovery")?));
-        let mut rig = Rig::start(&show, &o.binaries, &dir)?;
+        let mut rig = Rig::start(&show, &o.binaries, &dir, o.screens)?;
         let screen = |rig: &mut Rig, name: &str| -> Result<Option<Screen>> { if rig.has(name) { rig.tool(name).screen().map(Some) } else { Ok(None) } };
         let patience = Duration::from_secs(120);
         eprintln!("waiting for the tools");
         let names = [airsplice_omt::source_name("Airsplice Player"), airsplice_omt::source_name("Airsplice Graphics")];
         let player = Watch::connect(&discovery.lock().unwrap(), &names[0], true, patience)?;
         let graphics = Watch::connect(&discovery.lock().unwrap(), &names[1], false, patience)?;
+        let player2 = if o.screens { Some(Watch::connect(&discovery.lock().unwrap(), &airsplice_omt::source_name(rig::PLAYER_2), true, patience)?) } else { None };
         let mut stage = Stage {
             dmx,
             player,
+            player2,
             graphics,
             lighting: rig.tool("lighting").screen()?,
             keys: o.keys,
             graphics_screen: rig.tool("graphics").screen()?,
             display_player: screen(&mut rig, "display-player")?,
             display_graphics: screen(&mut rig, "display-graphics")?,
+            display_player2: screen(&mut rig, "display-player-2")?,
+            display_player_b: screen(&mut rig, "display-player-b")?,
             canvas: show.canvas(),
         };
         wait("Lighting's window did not open", patience, || stage.lighting.windows().is_ok_and(|n| n > 0))?;
         wait("no DMX from Lighting", patience, || stage.dmx.packets() > 0)?;
         wait("Player's OMT did not connect", patience, || stage.player.connected())?;
         wait("Graphics' OMT did not connect", patience, || stage.graphics.connected() && stage.graphics.pictures() > 0)?;
-        let displays = || [stage.display_player.as_ref(), stage.display_graphics.as_ref()].into_iter().flatten();
+        wait("Player 2's OMT did not connect", patience, || stage.player2.as_ref().is_none_or(Watch::connected))?;
+        let displays = || [stage.display_player.as_ref(), stage.display_graphics.as_ref(), stage.display_player2.as_ref(), stage.display_player_b.as_ref()].into_iter().flatten();
         wait("Display did not open its outputs", patience, || displays().all(|d| d.windows().is_ok_and(|n| n > 0)))?;
         // On an X server with no window manager a window draws nothing
         // until the pointer has been over it.
@@ -590,6 +694,23 @@ options for level:
                 clock(held), day::sessions(o.hours), count("lighting", "cues"), show.clips.len(), count("graphics", "rundown"), o.size.0, o.size.1
             ));
         }
+        if o.mode == Mode::Festival && o.show.is_none() {
+            let lighting = show.section("lighting");
+            let patched = |kind: &str| lighting["patch"].as_array().map_or(0, |p| p.iter().filter(|f| f["type"].as_str().is_some_and(|t| t.contains(kind))).count());
+            let cues = lighting["cues"].as_array().map_or(0, Vec::len);
+            let follows = lighting["cues"].as_array().map_or(0, |c| c.iter().filter(|c| c.get("follow").is_some()).count());
+            record.conditions.push(format!(
+                "A festival day of {}: {} acts of ten songs, {cues} cues ({follows} of them following the cue before in 0.4 s), on {} universes: {} moving washes, {} LED pars and {} pixel tubes",
+                clock(held), festival::acts(o.hours), o.universes, patched("rush-mh-2-wash"), patched("zenit-w600"), patched("hyperion-tube")
+            ));
+            let films: Vec<String> = show.clips.iter().skip(1).filter_map(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+            record.conditions.push(format!("Pictures {} by {}; a film through each set, one act after another: {}", o.size.0, o.size.1, films.join(", ")));
+            if sacn {
+                record.conditions.push("The lights go over sACN, multicast, a group for each universe; Player hears universe 1".into());
+            }
+            let size = std::fs::metadata(&show.path).map_or(0, |m| m.len());
+            record.conditions.push(format!("The show file is {:.1} MB", size as f64 / 1e6));
+        }
         if held > 0.0 && o.speed > 1.0 {
             record.conditions.push(format!("Run at {} times its speed: the {} it holds between cues took {}. Fades and films kept their own time", o.speed, clock(held), clock(held / o.speed)));
         }
@@ -602,7 +723,10 @@ options for level:
         if plan.feed.is_some() {
             record.conditions.push("Graphics' data file rewritten five times a second".into());
         }
-        if o.faults > 0 && o.mode == Mode::Day {
+        if o.screens {
+            record.conditions.push(format!("More than one screen feed: a second Player, sharing as {}, following DMX at address 11 (channel 51) and playing another film in each set; a Display for it, and a second Display for the first Player. {} tools in all", rig::PLAYER_2, rig.tools.len()));
+        }
+        if o.faults > 0 && o.mode.is_day() {
             record.conditions.push(format!("A tool frozen for {}, or killed and restarted, {} times through the day", clock(o.freeze.as_secs_f64()), o.faults));
         } else if o.faults > 0 {
             record.conditions.push(format!("A tool frozen for {}, or killed and restarted, every {} passes", clock(o.freeze.as_secs_f64()), o.faults));
@@ -624,8 +748,9 @@ options for level:
         let started = Instant::now();
         // Counted from here, not from when the probes began.
         stage.dmx.take_cadence();
-        stage.player.take_flow();
-        stage.graphics.take_flow();
+        for (_, w) in stage.watches() {
+            w.take_flow();
+        }
         let mut sampled: Option<Instant> = None;
         let mut cpu: HashMap<&'static str, (Instant, f64, u32)> = HashMap::new();
         let mut pictures_kept = 0;
@@ -640,7 +765,7 @@ options for level:
         let through_the_day = spread(o.faults, &show.steps.iter().enumerate().filter(|(_, s)| s.press == Press::Go && s.hold > 0.0).map(|(i, _)| i).collect::<Vec<_>>());
         let fault_due = |pass: u64, index: usize| match o.mode {
             _ if o.faults == 0 => false,
-            Mode::Day => through_the_day.contains(&index),
+            Mode::Day | Mode::Festival => through_the_day.contains(&index),
             _ => index == busiest && pass.is_multiple_of(o.faults),
         };
         eprintln!("running {}", match (o.length, o.passes) {
@@ -671,7 +796,7 @@ options for level:
                     // graphics. From the second, every kind of clip and
                     // graphic has been on once: growth is judged from here.
                     sessions += 1;
-                    if o.mode == Mode::Day && pass == 1 && sessions == 2 {
+                    if o.mode.is_day() && pass == 1 && sessions == 2 {
                         record.warm = started.elapsed().as_secs_f64();
                     }
                 }
@@ -707,7 +832,7 @@ options for level:
                     }
                 } else if o.mode == Mode::Run {
                     eprintln!("pass {pass}, {name}: {:.2} s", outcome.seconds);
-                } else if o.mode == Mode::Day {
+                } else if o.mode.is_day() {
                     eprintln!("{}{name}: {:.2} s", if place.is_empty() { String::new() } else { format!("{place}, ") }, outcome.seconds);
                 }
                 record.step(StepResult { pass, name: name.clone(), seconds: outcome.seconds, reached: outcome.reached, problems: outcome.problems });
@@ -716,7 +841,8 @@ options for level:
                 if passed && fault_due(pass, index) {
                     // The next fault for a tool this rig has.
                     let (kind, tool) = loop {
-                        let fault = FAULTS[next_fault % FAULTS.len()];
+                        let order = faults(o.screens);
+                        let fault = order[next_fault % order.len()];
                         next_fault += 1;
                         if rig.has(fault.1) {
                             break fault;
@@ -733,6 +859,7 @@ options for level:
                             // sender was held is the fault's doing.
                             match tool {
                                 "player" => stage.player.pardon(),
+                                "player-2" => stage.player2.iter().for_each(Watch::pardon),
                                 "graphics" => stage.graphics.pardon(),
                                 _ => {}
                             }
@@ -750,9 +877,11 @@ options for level:
                             "graphics" => &stage.graphics_screen,
                             "display-player" => stage.display_player.as_ref().unwrap_or(&stage.lighting),
                             "display-graphics" => stage.display_graphics.as_ref().unwrap_or(&stage.lighting),
+                            "display-player-2" => stage.display_player2.as_ref().unwrap_or(&stage.lighting),
+                            "display-player-b" => stage.display_player_b.as_ref().unwrap_or(&stage.lighting),
                             _ => &stage.lighting,
                         };
-                        if tool != "player" {
+                        if tool != "player" && tool != "player-2" {
                             // The dead one's windows go first, or they
                             // are taken for the new one's.
                             let _ = wait("its old window did not close", Duration::from_secs(5), || window.windows().is_ok_and(|n| n == 0));
@@ -767,6 +896,7 @@ options for level:
                         }
                         let again = match tool {
                             "player" => stage.player.reconnect(&discovery.lock().unwrap(), Duration::from_secs(60)).map(|()| stage.player.pardon()),
+                            "player-2" => stage.player2.as_mut().map_or(Ok(()), |w| w.reconnect(&discovery.lock().unwrap(), Duration::from_secs(60)).map(|()| w.pardon())),
                             "graphics" => stage.graphics.reconnect(&discovery.lock().unwrap(), Duration::from_secs(60)).map(|()| stage.graphics.pardon()),
                             _ => Ok(()),
                         };
@@ -798,6 +928,7 @@ options for level:
                     // tools falling behind.
                     match tool {
                         "player" => stage.player.pardon(),
+                        "player-2" => stage.player2.iter().for_each(Watch::pardon),
                         "graphics" => stage.graphics.pardon(),
                         _ => {}
                     }
@@ -806,8 +937,9 @@ options for level:
                     // looks right again.
                     std::thread::sleep(Duration::from_millis(300));
                     stage.dmx.take_cadence();
-                    stage.player.take_flow();
-                    stage.graphics.take_flow();
+                    for (_, w) in stage.watches() {
+                        w.take_flow();
+                    }
                     cpu.clear();
                     // A whole interval before the next sample, so it is
                     // not of the moment just counted from.
@@ -908,6 +1040,7 @@ options for level:
             Mode::Soak => "Airsplice soak test",
             Mode::Stress => "Airsplice stress test",
             Mode::Day => "Airsplice show day test",
+            Mode::Festival => "Airsplice festival test",
         };
         let report = record.report(title, seconds, pass);
         std::fs::write(dir.join("report.md"), &report)?;
@@ -926,6 +1059,23 @@ options for level:
             let s = |t: &str| duration(t).unwrap().as_secs_f64();
             assert_eq!((s("90s"), s("30m"), s("8h"), s("2d"), s("45"), s("1.5h")), (90.0, 1800.0, 28800.0, 172800.0, 45.0, 5400.0));
             assert!(duration("soon").is_err() && duration("5w").is_err() && duration("-3s").is_err());
+        }
+
+        #[test]
+        fn screens_are_for_the_festival_alone_and_add_faults_without_changing_the_old_ones() {
+            assert!(options(Mode::Festival, &["--screens".into()]).unwrap().screens);
+            assert!(!options(Mode::Festival, &[]).unwrap().screens);
+            for mode in [Mode::Run, Mode::Soak, Mode::Stress, Mode::Day] {
+                assert!(options(mode, &["--screens".into()]).is_err());
+            }
+            assert_eq!(faults(false).len(), 10);
+            // Every kind there was is still done, and the new tools are in.
+            for fault in faults(false) {
+                assert!(faults(true).iter().any(|f| f.1 == fault.1 && std::mem::discriminant(&f.0) == std::mem::discriminant(&fault.0)));
+            }
+            for tool in ["player-2", "display-player-2", "display-player-b"] {
+                assert!(faults(true).iter().any(|f| f.1 == tool && matches!(f.0, Kind::Restart)) && faults(true).iter().any(|f| f.1 == tool && matches!(f.0, Kind::Freeze)));
+            }
         }
 
         #[test]
@@ -962,12 +1112,13 @@ options for level:
             assert_eq!(commands("long", false).len(), 3);
             assert!(parts("huge", false).is_none());
             // Every part is a command that reads its own options.
-            for level in ["smoke", "short", "long", "day"] {
+            for level in ["smoke", "short", "long", "day", "festival"] {
                 for (_, command) in parts(level, true).unwrap() {
                     let mode = match command[0] {
                         "run" => Mode::Run,
                         "soak" => Mode::Soak,
                         "stress" => Mode::Stress,
+                        "festival" => Mode::Festival,
                         _ => Mode::Day,
                     };
                     let args: Vec<String> = command[1..].iter().map(|a| a.to_string()).collect();

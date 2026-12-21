@@ -142,10 +142,11 @@ cargo run --release -- level long --light --keep-going
 | `short` | 25 minutes | the show six times; the heavy show ten times, with each fault once; the show day at 120 times its speed, with three faults | before a merge |
 | `long` | 2 hours | half an hour of stress; half an hour of soak; the show day at 20 times its speed, with five faults and a receiver coming and going | every night |
 | `day` | 11.5 hours | the show, twice; then the show day as long as it is, with five faults and a receiver coming and going | before a release |
+| `festival` | 12 hours | the show, twice; then the festival as long as it is, with eight faults, two receivers coming and going and stray packets | before a big show |
 
 | Option | Meaning |
 |---|---|
-| `--light` | the stress and day parts with 1 universe, 1280 by 720 pictures, 1 extra receiver and 300 stray packets a second: for a computer with no GPU |
+| `--light` | the festival with 4 universes and 1280 by 720 pictures; the stress and day parts with 1 universe, 1280 by 720 pictures, 1 extra receiver and 300 stray packets a second: for a computer with no GPU |
 | `--keep-going` | run every part even after one has failed |
 | `--out`, `--binaries`, `--keys` | as for the other commands |
 
@@ -203,6 +204,69 @@ measured through the holds as at any other time.
 Growth in memory, threads and open files is judged from the start of the
 second session, when every kind of clip and graphic has been on once. A
 day too short for a second session is not judged for growth.
+
+## A festival
+
+The show day is a long day on a small rig. `festival` is a big rig
+worked hard: act after act, each a changeover and then a set of ten
+songs, and every song four looks and two bursts of eight cues that
+follow each other 0.4 seconds apart, faster than they fade.
+
+```sh
+cargo run --release -- festival                        # 11 hours, as long as it is
+cargo run --release -- festival --speed 60 --faults 8  # the same day in about an hour and a half
+cargo run --release -- festival --hours 2 --speed 60 --universes 4 --size 1280x720
+cargo run --release -- festival --sacn                 # the lights over sACN
+cargo run --release -- festival --screens              # a second Player and two more Displays
+```
+
+| | The show day | The festival, 11 hours |
+|---|---|---|
+| Rig | 924 dimmers | 16 universes of fixtures from the console's own library: 328 moving washes (12 channels, 16-bit pan and tilt), 204 RGBW pars and 16 tubes of 32 pixels |
+| Cues | 225, each moving a group's level | 2,232, moving colour and position as well as level: a chorus sets 96 values on every tube |
+| Pace | a cue every few minutes | 1,600 of the cues follow the one before in 0.4 seconds |
+| Pictures | two short films looping, and slides | a film through each set, a different codec for each act: H.264, AV1 and VP8 at the size of the canvas, H.264 in 4K when the canvas is 1080p, and HEVC and VP9 on a Mac |
+| Graphics | a strap a speaker, a clock, a ticker | a strap an act, a clock, a ticker |
+
+The films are a moving test pattern with a tone, made with `ffmpeg` the
+first time and kept in `target/media` (`AIRSPLICE_TEST_FFMPEG` names
+another ffmpeg). Each is as long as a set lasts at the speed of the run,
+an hour at most, so a set never sees its film loop: an 11 hour festival as
+long as it is makes four films of 46 minutes, about 17 GB. `--film` sets
+another length.
+
+Steps go to their cues by number and check the first and last fixture of
+every group: level, red, white and pan. A burst is one step: GO on its
+first cue, then the rest cue's look within 18 seconds. The rest cue alone
+moves the group's white, so a burst still running cannot be taken for one
+that has finished.
+
+`festival` takes the options of `day`, with 16 universes unless told, and:
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--film <time>` | how long each film is | a set at this speed, an hour at most |
+| `--sacn` | the lights over sACN, multicast, a group for each universe; Player follows universe 1 | Art-Net |
+| `--screens` | a bigger rig, with more than one screen feed (below) | one Player, two Displays |
+
+`--screens` adds a second Player, `player-2`, and two more Displays, so
+eight tools run at once. The second Player has its own settings and X
+server, shares over OMT as "Airsplice Player Two", takes OSC on port 8001
+and follows the same DMX universe as the first (Art-Net universe 0, or
+sACN universe 1) from address 11, where the first is at address 1. The show
+patches it as channel 51 and, in each set, plays it a different film from
+the first one's: the next in the rotation. In a changeover both show the
+holding slide. `display-player-2` shows the second Player, and
+`display-player-b` shows the first Player again. A step's `expect` can
+say `player2`, which has the same keys as `player`; it is checked on the
+second Player's OMT and on `display-player-2`, and `player` is also checked
+on `display-player-b`. The new tools are sampled and reported like the
+others, and the faults go round them too (sixteen kinds, not ten). The
+films are one test pattern in several codecs, so the two Players' pictures
+look alike: that they play different films is checked in the DMX, not in
+the pictures. Without `--screens` nothing changes.
+
+What it does not do yet is under [Not yet](#not-yet).
 
 ## Stress
 
@@ -264,6 +328,7 @@ cargo run --release -- run
 | macOS asks for two permissions for the terminal you run it from (System Settings > Privacy & Security): Screen Recording, and Accessibility | to read what a monitor shows, and to press Save in the tools |
 | Without Accessibility the run goes ahead, and the tools are not asked to save; `--keys` needs it | GO and BACK go over OSC, which needs no permission |
 | A Display is started only for a monitor beyond the main one: the second shows Player, the third Graphics | a Display fills a whole monitor |
+| With `festival --screens`, the fourth monitor shows the second Player and the fifth the first again | as above |
 | With one monitor, what the Displays show is not checked; `AIRSPLICE_TEST_DISPLAY=main` gives it to Player's Display for the length of the run | as above |
 | Save is Command+S | the tools' own shortcut there |
 
@@ -369,5 +434,7 @@ tools' repositories.
 - Windows.
 - MIDI Show Control, Syphon and Spout between the tools.
 - Pulling a network cable: everything here is on one computer.
+- Sending a Display to another source part way through the show: Display
+  has no remote control, so each takes the source it is given at the start.
 - An operator's hands in the other tools while the show runs: the
   only GO, BACK and Save are asked for.

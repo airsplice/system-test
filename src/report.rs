@@ -267,7 +267,11 @@ impl Record {
         let rate = self.values("lighting", "dmx_packets_a_second");
         let gap = self.values("lighting", "dmx_longest_gap_s");
         let _ = writeln!(r, "| DMX from Lighting | {:.1} | {:.1} | {:.2} | {:.0} | |", rate.iter().sum::<f64>() / rate.len().max(1) as f64, rate.iter().copied().fold(f64::INFINITY, f64::min).min(9999.0), gap.iter().copied().fold(0.0, f64::max), total("lighting", "dmx_late_packets"));
-        for s in ["player", "graphics"] {
+        for s in ["player", "player-2", "graphics"] {
+            // The second Player is there only with `--screens`.
+            if s == "player-2" && !self.series.contains_key(&(s.to_string(), "omt_pictures_a_second")) {
+                continue;
+            }
             let rate = self.values(s, "omt_pictures_a_second");
             let gap = self.values(s, "omt_longest_gap_s");
             let _ = writeln!(

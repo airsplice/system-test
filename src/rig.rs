@@ -11,6 +11,11 @@
 //! | graphics | follows the OSC, shares its picture over OMT |
 //! | display-player | shows Player's OMT full screen |
 //! | display-graphics | shows Graphics' OMT full screen |
+//!
+//! With `--screens` there are three more: `player-2` (a second Player,
+//! sharing as `PLAYER_2`, OSC on 8001, DMX at address 11), `display-player-2`
+//! (showing it) and `display-player-b` (a second Display showing the first
+//! Player).
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -26,6 +31,14 @@ use crate::show::Show;
 
 /// The port Lighting takes GO and BACK on.
 pub const LIGHTING_OSC: u16 = 8200;
+
+/// What the second Player shares as. Not "Airsplice Player 2", which is
+/// what Player would call a second one that took the first's name.
+pub const PLAYER_2: &str = "Airsplice Player Two";
+/// What Player shares as, with no name given to its playlist.
+pub const PLAYER: &str = "Airsplice Player";
+/// Where the second Player takes OSC.
+pub const PLAYER_2_OSC: u16 = 8001;
 
 /// The tools, by the name of their repository and of their binary.
 pub const TOOLS: [(&str, &str); 4] = [("player", "airsplice-player"), ("lighting", "airsplice-lighting"), ("graphics", "airsplice-graphics"), ("display", "airsplice-display")];
@@ -60,7 +73,8 @@ pub fn build() -> Result<()> {
 }
 
 pub struct Tool {
-    /// `lighting`, `player`, `graphics`, `display-player`, `display-graphics`.
+    /// `lighting`, `player`, `graphics`, `display-player`, `display-graphics`;
+    /// with `--screens` also `player-2`, `display-player-2`, `display-player-b`.
     pub name: &'static str,
     /// Its X server, as `DISPLAY` names it.
     pub display: String,
@@ -259,25 +273,37 @@ fn seed(show: &Show, config: &Path, name: &str, monitor: &str) -> Result<()> {
             write_json(&config.join("airsplice-lighting/remote.json"), &json!({ "osc": true, "osc_port": LIGHTING_OSC }))?;
             write_json(&config.join("airsplice-lighting/working.json"), &json!({ "file": show.path, "show": show.section("lighting"), "dirty": false }))
         }
-        "player" => write_json(
-            &config.join("airsplice-player/session.json"),
-            &json!({
+        "player" | "player-2" => {
+            let second = name == "player-2";
+            // Player hears what Lighting sends: sACN's first universe is 1,
+            // Art-Net's 0.
+            let (protocol, universe) = if show.section("lighting")["output"]["protocol"] == "sacn" { ("sacn", 1) } else { ("artnet", 0) };
+            let mut session = json!({
                 "playlist": show.clips,
                 "playlist_file": show.path,
                 "autoplay": false,
                 "dissolve": false,
                 "still_seconds": 0,
                 "volume": 1.0,
-                "remote": { "osc": true, "osc_port": 8000, "dmx": true, "dmx_protocol": "artnet", "dmx_universe": 0, "dmx_address": 1, "dmx_wide_clip": false, "dmx_control": true, "dmx_intensity": true, "dmx_volume": true },
+                "remote": { "osc": true, "osc_port": if second { PLAYER_2_OSC } else { 8000 }, "dmx": true, "dmx_protocol": protocol, "dmx_universe": universe, "dmx_address": if second { 11 } else { 1 }, "dmx_wide_clip": false, "dmx_control": true, "dmx_intensity": true, "dmx_volume": true },
                 "sharing": { "omt": true, "width": w, "height": h },
-            }),
-        ),
+            });
+            if second {
+                // The name the playlist shares under; the first Player has none.
+                session["playlist_name"] = json!(PLAYER_2);
+            }
+            write_json(&config.join("airsplice-player/session.json"), &session)
+        }
         "graphics" => {
             write_json(&config.join("airsplice-graphics/working.json"), &json!({ "file": show.path, "project": show.section("graphics"), "dirty": false }))?;
             write_json(&config.join("airsplice-graphics/settings.json"), &json!({ "omt": true, "name": "Airsplice Graphics", "osc": true, "osc_port": 8100 }))
         }
-        "display-player" | "display-graphics" => {
-            let source = airsplice_omt::source_name(if name == "display-player" { "Airsplice Player" } else { "Airsplice Graphics" });
+        "display-player" | "display-graphics" | "display-player-2" | "display-player-b" => {
+            let source = airsplice_omt::source_name(match name {
+                "display-graphics" => "Airsplice Graphics",
+                "display-player-2" => PLAYER_2,
+                _ => PLAYER,
+            });
             write_json(&config.join("airsplice-display/session.json"), &json!({ "routes": { monitor: format!("omt:{source}") }, "outputs_on": true, "file": show.path }))
         }
         _ => bail!("no tool called {name}"),
@@ -330,29 +356,38 @@ struct Place {
     id: String,
 }
 
-/// The tools to start, senders first and the console last.
+/// The tools to start, senders first and the console last; with `screens`
+/// a second Player and two more Displays.
 #[cfg(target_os = "linux")]
-fn places() -> Result<Vec<Place>> {
+fn places(screens: bool) -> Result<Vec<Place>> {
     // The id GPUI gives the one monitor of an X server.
     let place = |name, binary| Place { name, binary, monitor: 1, id: "00000000-0000-0000-0000-000000000000".into() };
-    Ok(vec![
-        place("player", "airsplice-player"),
-        place("graphics", "airsplice-graphics"),
-        place("display-player", "airsplice-display"),
-        place("display-graphics", "airsplice-display"),
-        place("lighting", "airsplice-lighting"),
-    ])
+    let mut places = vec![place("player", "airsplice-player")];
+    if screens {
+        places.push(place("player-2", "airsplice-player"));
+    }
+    places.extend([place("graphics", "airsplice-graphics"), place("display-player", "airsplice-display"), place("display-graphics", "airsplice-display")]);
+    if screens {
+        places.extend([place("display-player-2", "airsplice-display"), place("display-player-b", "airsplice-display")]);
+    }
+    places.push(place("lighting", "airsplice-lighting"));
+    Ok(places)
 }
 
 /// On a Mac a Display takes a whole monitor, so each is started only
 /// for a monitor beyond the main one: the second shows Player, the third
-/// Graphics. `AIRSPLICE_TEST_DISPLAY=main` gives the main monitor to
-/// Player's, covering the desktop for the length of the run.
+/// Graphics, with `screens` the fourth the second Player and the fifth
+/// a second showing the first. `AIRSPLICE_TEST_DISPLAY=main` gives the main
+/// monitor to Player's, covering the desktop for the length of the run.
 #[cfg(target_os = "macos")]
-fn places() -> Result<Vec<Place>> {
+fn places(screens: bool) -> Result<Vec<Place>> {
     let monitors = crate::mac::monitors();
     let place = |name, binary, monitor: usize| Place { name, binary, monitor: monitor as u32 + 1, id: monitors.get(monitor).and_then(|m| crate::mac::uuid(*m)).unwrap_or_default() };
-    let mut places = vec![place("player", "airsplice-player", 0), place("graphics", "airsplice-graphics", 0)];
+    let mut places = vec![place("player", "airsplice-player", 0)];
+    if screens {
+        places.push(place("player-2", "airsplice-player", 0));
+    }
+    places.push(place("graphics", "airsplice-graphics", 0));
     if std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main") {
         places.push(place("display-player", "airsplice-display", 0));
     } else if monitors.len() > 1 {
@@ -361,23 +396,31 @@ fn places() -> Result<Vec<Place>> {
     if monitors.len() > 2 {
         places.push(place("display-graphics", "airsplice-display", 2));
     }
+    if screens && monitors.len() > 3 {
+        places.push(place("display-player-2", "airsplice-display", 3));
+    }
+    if screens && monitors.len() > 4 {
+        places.push(place("display-player-b", "airsplice-display", 4));
+    }
     places.push(place("lighting", "airsplice-lighting", 0));
     Ok(places)
 }
 
 impl Rig {
     /// Start every tool with `show` open, keeping all they write under
-    /// `dir`.
-    pub fn start(show: &Show, binaries: &Path, dir: &Path) -> Result<Rig> {
+    /// `dir`; with `screens` a second Player and two more Displays too.
+    pub fn start(show: &Show, binaries: &Path, dir: &Path, screens: bool) -> Result<Rig> {
         for (_, binary) in TOOLS {
             if !binaries.join(binary).is_file() {
                 bail!("{} is not built: run `cargo run --release -- build` first, or pass --binaries", binaries.join(binary).display());
             }
         }
-        let places = places()?;
+        let places = places(screens)?;
         let mut common: Vec<(String, std::ffi::OsString)> = vec![("RUST_BACKTRACE".into(), "1".into())];
         if std::env::var_os("RUST_LOG").is_none() {
-            common.push(("RUST_LOG".into(), "warn".into()));
+            // With what Player is told to do by remote, so a clip that did not
+            // play can be told from a command that never came.
+            common.push(("RUST_LOG".into(), "warn,airsplice_player::remote=info".into()));
         }
         #[cfg(target_os = "linux")]
         let bus = {

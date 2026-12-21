@@ -204,6 +204,11 @@ impl Watch {
         seen.len()
     }
 
+    /// Whether this listens for sound as well as watching.
+    pub fn hears_sound(&self) -> bool {
+        self.sound
+    }
+
     /// How loud the sound arriving is, if any arrived in the last second.
     pub fn loudness(&self) -> Option<f32> {
         let s = self.state.lock().unwrap();

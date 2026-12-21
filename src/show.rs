@@ -107,6 +107,8 @@ pub struct Expect {
     /// By slot.
     pub dmx: BTreeMap<Slot, u8>,
     pub player: Option<PlayerLook>,
+    /// The second Player, where the rig has one (`festival --screens`).
+    pub player2: Option<PlayerLook>,
     pub graphics: Vec<Point>,
 }
 
@@ -216,7 +218,7 @@ impl Show {
         let test: Test = serde_norway::from_value(root["test"].clone()).context("the show's `test` section")?;
         for step in &test.steps {
             let e = &step.expect;
-            for c in e.player.iter().filter_map(|p| p.color.as_deref()).chain(e.graphics.iter().filter_map(|p| p.color.as_deref())) {
+            for c in e.player.iter().chain(e.player2.iter()).filter_map(|p| p.color.as_deref()).chain(e.graphics.iter().filter_map(|p| p.color.as_deref())) {
                 color(c).with_context(|| format!("step {}", step.name))?;
             }
         }
@@ -273,6 +275,14 @@ mod tests {
         assert_eq!(e.dmx[&Slot { universe: 3, address: 7 }], 12);
         assert_eq!((Slot { universe: 3, address: 7 }.to_string(), Slot { universe: 1, address: 9 }.to_string()), ("3/7".into(), "9".into()));
         assert!("0/1".parse::<Slot>().is_err() && "1/513".parse::<Slot>().is_err() && "x".parse::<Slot>().is_err());
+    }
+
+    #[test]
+    fn a_second_player_is_expected_like_the_first() {
+        let e: Expect = serde_norway::from_str("player: {playing: true}\nplayer2: {color: '#404080'}").unwrap();
+        assert!(e.player.unwrap().playing);
+        assert_eq!(e.player2.unwrap().color.as_deref(), Some("#404080"));
+        assert!(serde_norway::from_str::<Expect>("{}").unwrap().player2.is_none());
     }
 
     #[test]

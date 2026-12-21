@@ -86,7 +86,7 @@ struct Day {
 }
 
 /// A level as the byte on the wire.
-fn byte(level: f64) -> u8 {
+pub(crate) fn byte(level: f64) -> u8 {
     (level * 255.0).round() as u8
 }
 
@@ -211,20 +211,27 @@ fn slide(session: usize, n: usize) -> (u32, &'static str) {
     ((4 + (session - 1) * 3 + n + 1) as u32, COLORS[((session - 1) * 3 + n) % COLORS.len()])
 }
 
-fn write_day(plan: Plan, scale: f64) -> (Vec<Value>, Vec<Value>, Value, Value) {
-    let (w, _) = plan.size;
-    // Graphics are laid out for 1920 by 1080 and scaled to the canvas.
-    let s = |v: f64| (v * w as f64 / 1920.0).round();
+/// What every generated show has in Graphics: a strap for each name, a
+/// clock and a ticker; and where each can be seen to be on, or off.
+pub(crate) struct Graphics {
+    pub templates: Value,
+    /// Entries 1 and 2 are the clock and the ticker; name `n` (from 1)
+    /// is entry 2 + n.
+    pub rundown: Vec<Value>,
+    /// The strap's bar, the clock's block and the ticker's band (above
+    /// its text): for each, the point when it is there, then when not.
+    pub points: [Value; 6],
+}
+
+pub(crate) fn graphics(width: u32, names: &[String], ticker: &str) -> Graphics {
+    // Laid out for 1920 by 1080 and scaled to the canvas.
+    let s = |v: f64| (v * width as f64 / 1920.0).round();
     let frame = |x: f64, y: f64, fw: f64, fh: f64| json!({ "x": s(x), "y": s(y), "w": s(fw), "h": s(fh) });
     let style = |size: f64, color: &str, align: &str| json!({ "size": s(size), "weight": 700, "color": color, "align": align, "valign": "middle" });
     let fade = |d: f64| json!({ "kind": "fade", "duration": d, "easing": "linear" });
     let on = |x: f64, y: f64, color: &str| json!({ "at": [s(x) as u64, s(y) as u64], "color": color });
     let off = |x: f64, y: f64| json!({ "at": [s(x) as u64, s(y) as u64], "clear": true });
-    // The strap's bar, the clock's block and the ticker's band (above its
-    // text): there, and not.
     let points = [on(300.0, 915.0, BAR), off(300.0, 915.0), on(1660.0, 90.0, BLOCK), off(1660.0, 90.0), on(40.0, 1016.0, BAND), off(40.0, 1016.0)];
-
-    let count = sessions(plan.hours);
     let templates = json!([
         { "id": "strap", "name": "Strap", "layers": [
             { "name": "Bar", "shape": { "fill": { "solid": format!("{BAR}FF") } }, "frame": frame(120.0, 840.0, 960.0, 150.0), "in": fade(0.2), "out": fade(0.2) },
@@ -236,16 +243,20 @@ fn write_day(plan: Plan, scale: f64) -> (Vec<Value>, Vec<Value>, Value, Value) {
         ], "fields": [] },
         { "id": "ticker", "name": "Ticker", "layers": [
             { "name": "Band", "shape": { "fill": { "solid": format!("{BAND}FF") } }, "frame": frame(0.0, 1010.0, 1920.0, 70.0) },
-            { "name": "Items", "ticker": { "items": { "lines": "Coffee is in the foyer\nThe next session starts on the hour\nPlease keep the aisles clear" }, "style": style(36.0, "#FFFFFFFF", "left"), "speed": s(320.0), "separator": "  /  " }, "frame": frame(0.0, 1010.0, 1920.0, 70.0) },
+            { "name": "Items", "ticker": { "items": { "lines": ticker }, "style": style(36.0, "#FFFFFFFF", "left"), "speed": s(320.0), "separator": "  /  " }, "frame": frame(0.0, 1010.0, 1920.0, 70.0) },
         ], "fields": [] },
     ]);
-    // Entries 1 and 2 are the clock and the ticker; a session's speaker
-    // is entry 2 + its number.
-    let mut rundown = vec![json!({ "id": 1, "name": "Clock", "template": "clock", "layer": 2 }), json!({ "id": 2, "name": "Interval ticker", "template": "ticker", "layer": 3 })];
-    for n in 1..=count {
-        let name = if n <= SPEAKERS.len() { SPEAKERS[n - 1].to_string() } else { format!("{} {}", SPEAKERS[(n - 1) % SPEAKERS.len()], (n - 1) / SPEAKERS.len() + 1) };
-        rundown.push(json!({ "id": n + 2, "name": name, "template": "strap", "fields": { "Name": name }, "layer": 1 }));
+    let mut rundown = vec![json!({ "id": 1, "name": "Clock", "template": "clock", "layer": 2 }), json!({ "id": 2, "name": "Ticker", "template": "ticker", "layer": 3 })];
+    for (n, name) in names.iter().enumerate() {
+        rundown.push(json!({ "id": n + 3, "name": name, "template": "strap", "fields": { "Name": name }, "layer": 1 }));
     }
+    Graphics { templates, rundown, points }
+}
+
+fn write_day(plan: Plan, scale: f64) -> (Vec<Value>, Vec<Value>, Value, Value) {
+    let count = sessions(plan.hours);
+    let names: Vec<String> = (1..=count).map(|n| if n <= SPEAKERS.len() { SPEAKERS[n - 1].to_string() } else { format!("{} {}", SPEAKERS[(n - 1) % SPEAKERS.len()], (n - 1) / SPEAKERS.len() + 1) }).collect();
+    let Graphics { templates, rundown, points } = graphics(plan.size.0, &names, "Coffee is in the foyer\nThe next session starts on the hour\nPlease keep the aisles clear");
 
     let mut d = Day { universes: plan.universes.max(1), scale, look: DARK, player: [0, 0, 0, 255], set: Map::new(), cues: Vec::new(), steps: Vec::new() };
     let nothing = Air(false, false, false);
@@ -374,7 +385,7 @@ pub fn show(plan: Plan) -> Value {
 }
 
 /// One colour over a whole picture, as a PNG.
-fn still(path: &Path, size: (u32, u32), color: &str) -> Result<()> {
+pub(crate) fn still(path: &Path, size: (u32, u32), color: &str) -> Result<()> {
     let rgb = crate::show::color(color)?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), size.0, size.1);
     encoder.set_color(png::ColorType::Rgb);

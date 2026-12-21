@@ -15,6 +15,9 @@ path = "src/main.rs"
 # beside this one, as the other tools use them.
 airsplice-file = { path = "../player/crates/file" }
 airsplice-omt = { path = "../player/crates/omt" }
+# The console's fixture library, from the lighting checkout: the festival
+# show patches real fixtures, and works out their bytes as the console does.
+airsplice-fixture = { path = "../lighting/crates/fixture" }
 anyhow = "1"
 libc = "0.2"
 png = "0.18"
