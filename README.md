@@ -397,6 +397,12 @@ connections and failed steps mean the same anywhere.
 The pictures are 1280 by 720, the size of the rig's screens, so a point in
 a picture is the same point on Display's screen.
 
+Keep the computer awake for the whole of a run. A laptop that sleeps part
+way through stops every tool and the test with them, and when it wakes
+connections have timed out and fades have jumped. The run notices, by its
+own clock and the calendar's parting, and fails saying how long the
+computer slept: run it again.
+
 ## How it works
 
 | Module | Does |

@@ -61,6 +61,11 @@ pub struct Record {
     /// when that is later than the usual warm-up: a show day has been
     /// through one whole session, so every kind of clip has played once.
     pub warm: f64,
+    /// When the run began by the calendar's clock, worked out the first
+    /// time it is asked, and how long the computer has been found asleep
+    /// since (see [`Record::awake`]).
+    began: Option<std::time::SystemTime>,
+    slept: f64,
     metrics: std::io::BufWriter<std::fs::File>,
     step_log: std::io::BufWriter<std::fs::File>,
 }
@@ -69,6 +74,14 @@ fn median(values: &[f64]) -> f64 {
     let mut v = values.to_vec();
     v.sort_by(f64::total_cmp);
     if v.is_empty() { 0.0 } else { v[v.len() / 2] }
+}
+
+/// How much longer the calendar says a run has gone on than the run's own
+/// clock does, beyond the sleeps already counted, when that is long enough
+/// to be the computer having slept and not a clock being set.
+fn sleep(by_calendar: f64, by_run: f64, counted: f64) -> Option<f64> {
+    let gap = by_calendar - by_run - counted;
+    (gap > 5.0).then_some(gap)
 }
 
 fn percentile(values: &[f64], part: f64) -> f64 {
@@ -97,7 +110,22 @@ impl Record {
         writeln!(metrics, "seconds,subject,measure,value")?;
         let mut step_log = std::io::BufWriter::new(std::fs::File::create(dir.join("steps.csv"))?);
         writeln!(step_log, "pass,step,seconds,passed,problems")?;
-        Ok(Record { series: BTreeMap::new(), steps: Vec::new(), injected: Vec::new(), conditions: Vec::new(), faults: Vec::new(), warm: 0.0, metrics, step_log })
+        Ok(Record { series: BTreeMap::new(), steps: Vec::new(), injected: Vec::new(), conditions: Vec::new(), faults: Vec::new(), warm: 0.0, began: None, slept: 0.0, metrics, step_log })
+    }
+
+    /// Notice the computer having slept: call it with the run's own time
+    /// whenever the tools are measured. A run is timed by a clock that
+    /// stops while the computer sleeps, and the calendar's does not, so
+    /// the two part by the length of a sleep. A run that was slept through
+    /// is no test: connections time out, fades jump, and a run of
+    /// minutes takes hours. It fails, saying so.
+    pub fn awake(&mut self, seconds: f64) {
+        let began = *self.began.get_or_insert_with(|| std::time::SystemTime::now() - std::time::Duration::from_secs_f64(seconds.max(0.0)));
+        let by_calendar = began.elapsed().map(|d| d.as_secs_f64()).unwrap_or(seconds);
+        if let Some(gap) = sleep(by_calendar, seconds, self.slept) {
+            self.slept += gap;
+            self.faults.push(format!("the computer slept for about {gap:.0} s, {seconds:.0} s into the run: a run that was slept through is not a fair test, so run it again"));
+        }
     }
 
     pub fn sample(&mut self, seconds: f64, subject: &str, measure: &'static str, value: f64) {
@@ -307,6 +335,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("airsplice-system-test-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
         (Record::new(&dir).unwrap(), dir)
+    }
+
+    #[test]
+    fn a_sleep_is_told_from_a_clock_that_drifts() {
+        assert_eq!(sleep(100.4, 100.0, 0.0), None);
+        assert_eq!(sleep(700.0, 100.0, 0.0), Some(600.0));
+        // The same sleep is counted once.
+        assert_eq!(sleep(701.0, 101.0, 600.0), None);
+        assert_eq!(sleep(1000.0, 200.0, 600.0), Some(200.0));
     }
 
     #[test]

@@ -424,6 +424,7 @@ options for level:
     /// when a tool has gone.
     fn measure(t: f64, rig: &mut Rig, stage: &Stage, record: &mut Record, cpu: &mut HashMap<&'static str, (Instant, f64, u32)>) -> bool {
         let mut all_there = true;
+        record.awake(t);
         for tool in &mut rig.tools {
             if let Some(how) = tool.exited() {
                 record.faults.push(format!("{} exited {} into the run ({how}); see {}", tool.name, clock(t), tool.log.display()));
