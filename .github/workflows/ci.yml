@@ -67,7 +67,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
             libx11-xcb-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev libclang-dev \
-            xvfb mesa-vulkan-drivers dbus-daemon fonts-dejavu-core
+            xvfb mesa-vulkan-drivers dbus-daemon fonts-dejavu-core pulseaudio libasound2-plugins
       - name: Clippy and unit tests
         working-directory: system-test
         run: |

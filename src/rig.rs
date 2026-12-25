@@ -184,10 +184,60 @@ impl Tool {
     }
 }
 
+/// Something the rig runs beside the tools, and the folder its socket is in.
+type Helper = Option<(Child, PathBuf)>;
+
 pub struct Rig {
     pub tools: Vec<Tool>,
     /// A session bus of the rig's own, and the folder its socket is in.
-    bus: Option<(Child, PathBuf)>,
+    bus: Helper,
+    /// A sound server of the rig's own, where there is one to run.
+    sound: Helper,
+    /// Whether the tools' sound device takes sound at the speed it would
+    /// be heard. When it does not, a player's clock runs away with it and
+    /// nothing can be said of its pace.
+    pub sound_keeps_time: bool,
+}
+
+/// A sound server with one silent output that takes sound at the speed it
+/// would be heard, as a sound card does: PulseAudio and its null sink.
+/// With it comes what the tools need in their environment to play into
+/// it. None when there is no `pulseaudio` to run (`AIRSPLICE_TEST_PULSEAUDIO`
+/// names another, with any options it needs).
+#[cfg(target_os = "linux")]
+fn sound_server(dir: &Path, folder: &Path) -> Option<(Child, String)> {
+    let socket = folder.join("pulse");
+    let own = std::env::var("AIRSPLICE_TEST_PULSEAUDIO").unwrap_or_default();
+    let mut words = own.split_whitespace();
+    let home = dir.join("home").join("sound");
+    std::fs::create_dir_all(&home).ok()?;
+    let log = dir.join("sound.log");
+    let spawned = Command::new(words.next().unwrap_or("pulseaudio"))
+        .args(words)
+        .args(["-n", "--daemonize=no", "--exit-idle-time=-1", "--use-pid-file=no"])
+        .arg(format!("--log-target=file:{}", log.display()))
+        .arg("--load=module-null-sink sink_name=rig")
+        .arg(format!("--load=module-native-protocol-unix socket={} auth-anonymous=1", socket.display()))
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &home)
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env_remove("DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = spawned.ok()?;
+    let until = Instant::now() + Duration::from_secs(5);
+    while !socket.exists() {
+        if Instant::now() >= until || child.try_wait().ok().flatten().is_some() {
+            eprintln!("the sound server did not start; see {}", log.display());
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some((child, format!("unix:{}", socket.display())))
 }
 
 /// `AIRSPLICE_TEST_NO_BUS=1`: the tools get no session bus, to try how they start without one.
@@ -252,6 +302,11 @@ impl Drop for Rig {
         if let Some((mut bus, folder)) = self.bus.take() {
             let _ = bus.kill();
             let _ = bus.wait();
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        if let Some((mut sound, folder)) = self.sound.take() {
+            let _ = sound.kill();
+            let _ = sound.wait();
             let _ = std::fs::remove_dir_all(folder);
         }
     }
@@ -423,31 +478,50 @@ impl Rig {
             common.push(("RUST_LOG".into(), "warn,airsplice_player::remote=info".into()));
         }
         #[cfg(target_os = "linux")]
-        let bus = {
-            // A silent sound device: the tools play into it at the right
-            // speed of their own clocks, and nothing needs sound hardware.
+        let (bus, sound) = {
+            // A silent sound device, so nothing needs sound hardware. The
+            // one worth having takes sound at the speed it would be heard,
+            // as a card does: a player keeps time by how much its device
+            // has taken. ALSA's own `null` takes all it is given at once,
+            // and is what is left where there is no sound server to run.
+            let own = std::env::var_os("AIRSPLICE_TEST_SOUND").is_some_and(|v| v == "system");
+            // Short, since a socket's path cannot be long.
+            let sockets = std::env::temp_dir().join(format!("airsplice-system-test-{}-sound", std::process::id()));
+            std::fs::create_dir_all(&sockets)?;
+            let sound = if own { None } else { sound_server(dir, &sockets) };
+            if sound.is_none() {
+                let _ = std::fs::remove_dir_all(&sockets);
+            }
             let asound = dir.join("asound.conf");
             let base = std::env::var_os("ALSA_CONFIG_DIR").map_or_else(|| PathBuf::from("/usr/share/alsa"), PathBuf::from).join("alsa.conf");
             let include = if base.is_file() { format!("<{}>\n", base.display()) } else { String::new() };
-            std::fs::write(&asound, format!("{include}pcm.!default {{ type null }}\n"))?;
-            if std::env::var_os("AIRSPLICE_TEST_SOUND").is_none_or(|v| v != "system") {
+            let device = if sound.is_some() { "pcm.!default { type pulse }\nctl.!default { type pulse }\n" } else { "pcm.!default { type null }\n" };
+            std::fs::write(&asound, format!("{include}{device}"))?;
+            if !own {
                 common.push(("ALSA_CONFIG_PATH".into(), asound.into()));
             }
+            let sound = sound.map(|(child, server)| {
+                common.push(("PULSE_SERVER".into(), server.into()));
+                (child, sockets)
+            });
             let runtime = dir.join("runtime");
             std::fs::create_dir_all(&runtime)?;
             common.push(("XDG_RUNTIME_DIR".into(), runtime.into()));
             common.push(("GPUI_X11_SCALE_FACTOR".into(), "1".into()));
-            match session_bus(dir) {
+            let bus = match session_bus(dir) {
                 Some((child, folder, address)) => {
                     common.push(("DBUS_SESSION_BUS_ADDRESS".into(), address.into()));
                     Some((child, folder))
                 }
                 None => None,
-            }
+            };
+            (bus, sound)
         };
         #[cfg(target_os = "macos")]
-        let bus = None;
-        let mut rig = Rig { tools: Vec::new(), bus };
+        let (bus, sound): (Helper, Helper) = (None, None);
+        // A computer's own sound keeps time, and so does a Mac's.
+        let sound_keeps_time = sound.is_some() || cfg!(target_os = "macos") || std::env::var_os("AIRSPLICE_TEST_SOUND").is_some_and(|v| v == "system");
+        let mut rig = Rig { tools: Vec::new(), bus, sound, sound_keeps_time };
         #[cfg(target_os = "linux")]
         let mut next = 90;
         for Place { name, binary, monitor, id } in places {

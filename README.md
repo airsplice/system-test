@@ -113,9 +113,17 @@ Besides what the tools need to build (see `player/xtask/linux.Dockerfile`):
 | `mesa-vulkan-drivers` | a software GPU, where there is no real one |
 | `dbus-daemon` | a session bus; without one Player's media controls panic a thread, which fails the run |
 | a font, such as `fonts-dejavu-core` | the tools' text |
+| `pulseaudio` and `libasound2-plugins` | a silent sound device that keeps time |
 
-No sound card is needed: the tools play into a silent device. Set
-`AIRSPLICE_TEST_SOUND=system` to use the computer's own.
+No sound card is needed: the rig runs a sound server of its own with one
+silent output, which takes sound at the speed it would be heard, as a card
+does. That matters because a player keeps time by how much sound its
+device has taken. Without `pulseaudio` the tools play into ALSA's `null`
+device, which takes all it is given at once: Player's clock then runs away
+with a film, every frame is late and none is paced, and the report says
+so under what it ran with. `AIRSPLICE_TEST_PULSEAUDIO` names another
+`pulseaudio`, with any options it needs. Set `AIRSPLICE_TEST_SOUND=system`
+to use the computer's own sound.
 `AIRSPLICE_TEST_NO_BUS=1` starts no session bus and hides any the
 computer has, to try the tools as they start on a machine without one.
 `AIRSPLICE_TEST_XVFB` names another Xvfb, with any options it needs.
