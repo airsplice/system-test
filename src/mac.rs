@@ -45,6 +45,9 @@ unsafe extern "C" {
     fn CFStringGetCString(string: Ref, buffer: *mut u8, size: isize, encoding: u32) -> bool;
 }
 
+/// The sRGB profile every Mac has.
+const SRGB: &str = "/System/Library/ColorSync/Profiles/sRGB Profile.icc";
+
 const SHIFT: u64 = 0x0002_0000;
 const COMMAND: u64 = 0x0010_0000;
 /// kCFNumberSInt32Type.
@@ -193,6 +196,11 @@ impl Screen {
         if !status.success() {
             bail!("screencapture could not read monitor {}", self.monitor);
         }
+        // A capture is in the monitor's own colours, with its profile in
+        // the file: on a wide-gamut screen sRGB red (255, 0, 0) reads as
+        // (234, 51, 35). Matching the file to sRGB gives back the colours
+        // the tools were asked for. Left as it is if that fails.
+        let _ = std::process::Command::new("sips").args(["--matchTo", SRGB]).arg(&file).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
         let read = std::io::BufReader::new(std::fs::File::open(&file)?);
         let _ = std::fs::remove_file(&file);
         let mut decoder = png::Decoder::new(read);

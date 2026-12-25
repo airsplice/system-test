@@ -339,6 +339,7 @@ cargo run --release -- run
 | With `festival --screens`, the fourth monitor shows the second Player and the fifth the first again | as above |
 | With one monitor, what the Displays show is not checked; `AIRSPLICE_TEST_DISPLAY=main` gives it to Player's Display for the length of the run | as above |
 | Save is Command+S | the tools' own shortcut there |
+| What a monitor shows is matched to sRGB before it is compared (`sips`) | a capture is in the monitor's own colours, and a wide-gamut screen shows sRGB red as (234, 51, 35) |
 
 Save goes to each tool's process (`CGEventPostToPid`), so the test does
 not need a tool in front and you can keep working, though anything you
