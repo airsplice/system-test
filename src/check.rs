@@ -111,6 +111,12 @@ fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
+/// The last `n` lines of `text` that say anything.
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
 /// Whether the tools can be run together here.
 const RIG: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
@@ -203,7 +209,10 @@ pub fn main(args: &[String]) -> Result<bool> {
             let (ok, text) = logged(&mut command, &dir.join("level.log"))?;
             all &= ok;
             let summary = std::fs::read_to_string(level.join("summary.md")).unwrap_or_else(|_| text.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
-            format!("Level `{}`{}: {} in {}. Its folder is `{}`.\n\n{}", o.level, if o.light { " (light)" } else { "" }, if ok { "passed" } else { "**failed**" }, minutes(began), level.display(), summary.trim())
+            // What a part that could not start said of why is only in
+            // what the level printed.
+            let why = if ok { String::new() } else { format!("\n\nThe last of what it printed (all of it is in `{}`):\n\n```\n{}\n```", dir.join("level.log").display(), last_lines(&text, 15)) };
+            format!("Level `{}`{}: {} in {}. Its folder is `{}`.\n\n{}{why}", o.level, if o.light { " (light)" } else { "" }, if ok { "passed" } else { "**failed**" }, minutes(began), level.display(), summary.trim())
         }
     };
     writeln!(page, "{}\n", if all { "**Passed.**" } else { "**Failed.**" })?;
@@ -240,6 +249,12 @@ test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 ";
         assert_eq!(tests(out), Tests { passed: 15, failed: 1, ignored: 1, names: vec!["a::two".into()] });
         assert_eq!(tests("error: could not compile"), Tests::default());
+    }
+
+    #[test]
+    fn the_last_lines_leave_out_empty_ones() {
+        assert_eq!(last_lines("a\n\nb\nc\n\n", 2), "b\nc");
+        assert_eq!(last_lines("a", 5), "a");
     }
 
     #[test]
