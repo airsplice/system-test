@@ -929,7 +929,14 @@ options for level:
                             // are taken for the new one's.
                             let _ = wait("its old window did not close", Duration::from_secs(5), || window.windows().is_ok_and(|n| n == 0));
                             // Its window is new: it needs the pointer again.
-                            let opened = wait("its window did not open", Duration::from_secs(60), || window.windows().is_ok_and(|n| n > if tool.starts_with("display") { 1 } else { 0 }));
+                            // On an X server a Display's controls and its
+                            // output are two windows, and both must be
+                            // there to be pointed at. On a Mac its output
+                            // fills a monitor and is not counted among
+                            // ordinary windows, and nothing needs pointing
+                            // at: the stage coming back says it is showing.
+                            let enough = if cfg!(target_os = "linux") && tool.starts_with("display") { 1 } else { 0 };
+                            let opened = wait("its window did not open", Duration::from_secs(60), || window.windows().is_ok_and(|n| n > enough));
                             if let Err(e) = opened.and_then(|()| window.focus()) {
                                 problems.push(format!("{e:#}"));
                             }
