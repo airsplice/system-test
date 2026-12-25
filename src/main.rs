@@ -112,6 +112,7 @@ commands:
                    long film in a different codec for each act
   check            each tool's lints and tests, then the tools together,
                    and one page saying how it went on this computer
+  allow-keys       on a Mac, ask for leave to press Save in the tools
   level <name>     several of the above in a row:
                      smoke  about 2 minutes: the show, twice
                      short  about 25 minutes: the show, the heavy show
@@ -361,10 +362,31 @@ options for level:
             Some("festival") => run(&options(Mode::Festival, &args[1..])?),
             Some("level") => level(&args[1..]),
             Some("check") => crate::check::main(&args[1..]),
+            Some("allow-keys") => allow_keys(),
             _ => {
                 eprint!("{USAGE}");
                 Ok(false)
             }
+        }
+    }
+
+    /// Ask for what Save in the tools needs on a Mac, and say what to do.
+    fn allow_keys() -> Result<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            if crate::mac::ask_to_press_keys() {
+                println!("This terminal may already press keys in other apps: the tools will be asked to save.");
+                return Ok(true);
+            }
+            println!(
+                "macOS should now be asking, and System Settings should be open at Privacy & Security > Accessibility.\nSwitch on the app this terminal runs in (Terminal, iTerm, or the editor whose terminal this is); if it is not in the list, add it with the + under the list.\nThen quit that app and open it again, and run the test: a permission only reaches an app started after it was given.\nIf the list cannot be changed, the Mac is managed and its administrator has to allow it."
+            );
+            Ok(false)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            println!("Nothing to allow here: only macOS asks.");
+            Ok(true)
         }
     }
 
@@ -761,9 +783,9 @@ options for level:
         let may_press = true;
         if !may_press {
             if o.keys {
-                bail!("--keys needs this program to press keys in other apps: allow the terminal it runs in under System Settings > Privacy & Security > Accessibility, then start it again");
+                bail!("--keys needs this program to press keys in other apps: run `system-test allow-keys`, which asks macOS and opens the page of System Settings, then start it again");
             }
-            eprintln!("not allowed to press keys in other apps, so the tools are not asked to save (see the README, On a Mac)");
+            eprintln!("not allowed to press keys in other apps, so the tools are not asked to save (`system-test allow-keys` asks macOS for it)");
             record.conditions.push("Without leave to press keys: the tools were not asked to save".into());
         }
         let started = Instant::now();

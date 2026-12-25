@@ -343,6 +343,12 @@ cargo run --release -- run
 | Save is Command+S | the tools' own shortcut there |
 | What a monitor shows is matched to sRGB before it is compared (`sips`) | a capture is in the monitor's own colours, and a wide-gamut screen shows sRGB red as (234, 51, 35) |
 
+`cargo run --release -- allow-keys` asks macOS for Accessibility: macOS
+shows its own question and the page of System Settings opens, with the
+app the terminal runs in to be switched on (add it with the + if it is
+not listed). Quit that app and open it again afterwards, since a
+permission only reaches an app started after it was given.
+
 Save goes to each tool's process (`CGEventPostToPid`), so the test does
 not need a tool in front and you can keep working, though anything you
 type into a tool's window lands in the show.

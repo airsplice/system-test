@@ -24,6 +24,8 @@ type Ref = *const c_void;
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: Ref) -> bool;
+    static kAXTrustedCheckOptionPrompt: Ref;
     fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
     fn CGEventSetFlags(event: Ref, flags: u64);
     fn CGEventPostToPid(pid: i32, event: Ref);
@@ -37,6 +39,10 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(object: Ref);
+    fn CFDictionaryCreate(allocator: Ref, keys: *const Ref, values: *const Ref, count: isize, key_calls: Ref, value_calls: Ref) -> Ref;
+    static kCFBooleanTrue: Ref;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
     fn CFArrayGetCount(array: Ref) -> isize;
     fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
     fn CFDictionaryGetValue(dictionary: Ref, key: Ref) -> Ref;
@@ -113,6 +119,29 @@ pub fn uuid(monitor: u32) -> Option<String> {
 pub fn may_press_keys() -> bool {
     // SAFETY: takes nothing and only reads.
     unsafe { AXIsProcessTrusted() }
+}
+
+/// Ask macOS for leave to press keys in other apps, for the app this
+/// program runs in (the terminal): macOS shows its own question, with a
+/// button that opens the right page of System Settings and the app
+/// already in the list there to be switched on. Then the page is opened
+/// in any case. True when leave is already given.
+pub fn ask_to_press_keys() -> bool {
+    // SAFETY: a dictionary of one constant key and value, made, handed to
+    // the question and released.
+    let trusted = unsafe {
+        let (keys, values) = ([kAXTrustedCheckOptionPrompt], [kCFBooleanTrue]);
+        let options = CFDictionaryCreate(std::ptr::null(), keys.as_ptr(), values.as_ptr(), 1, &raw const kCFTypeDictionaryKeyCallBacks as Ref, &raw const kCFTypeDictionaryValueCallBacks as Ref);
+        let trusted = AXIsProcessTrustedWithOptions(options);
+        if !options.is_null() {
+            CFRelease(options);
+        }
+        trusted
+    };
+    if !trusted {
+        let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").status();
+    }
+    trusted
 }
 
 pub struct Screen {
