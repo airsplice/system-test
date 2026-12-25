@@ -322,8 +322,10 @@ it. The report says how often it had to.
 
 ## On a Mac
 
-Written, type-checked, and not yet run on a Mac. Expect to fix things
-the first time; the list at the end says where I would look first.
+The `smoke` level passes on a Mac with three monitors (Apple silicon,
+25 December 2026): every tool's lints and tests, and the show twice with
+both Displays checked. The heavier levels, Save in the tools (which needs
+Accessibility) and `--keys` have not been run there yet.
 
 ```sh
 cargo run --release -- build
@@ -347,14 +349,12 @@ type into a tool's window lands in the show.
 
 Unknowns, most likely first:
 
-1. Whether the test's Art-Net listener hears Lighting. The first run on
-   a Mac did not ("no DMX from Lighting"): two programs on one port need
-   `SO_REUSEPORT` from both there, and the test did not set it. It does
-   now; not yet run again.
+1. The test's Art-Net listener sharing port 6454 with Player: it does,
+   now that it sets `SO_REUSEPORT` as Player does.
 2. Whether a key posted to a process reaches GPUI's key bindings when
    the tool is not the front app. Only Save and `--keys` depend on it.
-3. Whether a tool started with `HOME` moved finds its settings in
-   `Library/Application Support` under it.
+3. A tool started with `HOME` moved finds its settings in
+   `Library/Application Support` under it: it does.
 4. Processor time on Apple's processors, which is counted in the
    clock's ticks and converted.
 
@@ -467,7 +467,7 @@ for one system.
 | On | Lints and tests | The tools together |
 |---|---|---|
 | Linux | yes | yes |
-| macOS | yes | yes, once the rig has been proven there (see "On a Mac") |
+| macOS | yes | yes; `smoke` has passed there (see "On a Mac") |
 | Windows | yes | not yet: the rig has no Windows part. `check` says so and carries on |
 | Raspberry Pi 5 | yes, run on the Pi itself | yes with the Linux packages above; a level made for its screen and decoder is still to come |
 
