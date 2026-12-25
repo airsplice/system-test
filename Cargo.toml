@@ -28,7 +28,7 @@ png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9.42"
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 
 # Key presses and screen grabs on the X servers the tools run on.
 [target.'cfg(target_os = "linux")'.dependencies]

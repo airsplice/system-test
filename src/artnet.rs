@@ -149,6 +149,12 @@ impl Dmx {
     fn socket(port: u16) -> Result<UdpSocket> {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(socket2::Protocol::UDP))?;
         socket.set_reuse_address(true)?;
+        // macOS and the BSDs need this too, from every socket on the
+        // port, as Player sets it: without it the test hears nothing
+        // there. Not on Linux, where it would deal packets out between
+        // the sockets and not copy them.
+        #[cfg(not(target_os = "linux"))]
+        socket.set_reuse_port(true)?;
         socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
         Ok(socket.into())
     }

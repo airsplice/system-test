@@ -346,9 +346,10 @@ type into a tool's window lands in the show.
 
 Unknowns, most likely first:
 
-1. Whether the test's Art-Net listener can share port 6454 with Player
-   on macOS, where two programs on one port need `SO_REUSEPORT` from
-   both. If the test says "no DMX from Lighting", this is why.
+1. Whether the test's Art-Net listener hears Lighting. The first run on
+   a Mac did not ("no DMX from Lighting"): two programs on one port need
+   `SO_REUSEPORT` from both there, and the test did not set it. It does
+   now; not yet run again.
 2. Whether a key posted to a process reaches GPUI's key bindings when
    the tool is not the front app. Only Save and `--keys` depend on it.
 3. Whether a tool started with `HOME` moved finds its settings in
