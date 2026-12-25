@@ -11,6 +11,11 @@ name = "system-test"
 path = "src/main.rs"
 
 [dependencies]
+# All `check` needs, so that it builds on a computer where a tool does not.
+anyhow = "1"
+
+# The rig, which runs the tools together.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # The tools' own file reader and OMT receiver, from the player checkout
 # beside this one, as the other tools use them.
 airsplice-file = { path = "../player/crates/file" }
@@ -18,15 +23,14 @@ airsplice-omt = { path = "../player/crates/omt" }
 # The console's fixture library, from the lighting checkout: the festival
 # show patches real fixtures, and works out their bytes as the console does.
 airsplice-fixture = { path = "../lighting/crates/fixture" }
-anyhow = "1"
 libc = "0.2"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9.42"
 socket2 = "0.6"
-# Key presses and screen grabs on the X servers the tools run on.
 
+# Key presses and screen grabs on the X servers the tools run on.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["xtest"] }
 

@@ -12,6 +12,7 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod artnet;
+mod check;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod day;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -43,8 +44,21 @@ mod x11;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() {
-    eprintln!("The system test runs on Linux and macOS only for now.");
-    std::process::exit(2);
+    // Each tool's lints and tests can be asked of any computer; running
+    // the tools together cannot yet.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) != Some("check") {
+        eprintln!("Only `check` runs here for now: the rig that runs the tools together works on Linux and macOS.\n\n{}", check::USAGE);
+        std::process::exit(2);
+    }
+    std::process::exit(match check::main(&args[1..]) {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            2
+        }
+    });
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -96,6 +110,8 @@ commands:
   festival         a festival day: act after act of ten songs, on a rig
                    of moving lights, LED pars and pixel tubes, with a
                    long film in a different codec for each act
+  check            each tool's lints and tests, then the tools together,
+                   and one page saying how it went on this computer
   level <name>     several of the above in a row:
                      smoke  about 2 minutes: the show, twice
                      short  about 25 minutes: the show, the heavy show
@@ -344,6 +360,7 @@ options for level:
             Some("day") => run(&options(Mode::Day, &args[1..])?),
             Some("festival") => run(&options(Mode::Festival, &args[1..])?),
             Some("level") => level(&args[1..]),
+            Some("check") => crate::check::main(&args[1..]),
             _ => {
                 eprint!("{USAGE}");
                 Ok(false)

@@ -432,6 +432,60 @@ computer slept: run it again.
 On an X server with no window manager a tool's window draws nothing until
 the pointer has been over it, so the rig puts it there at the start.
 
+## Checking a computer
+
+One command asks everything of the computer it is run on:
+
+```sh
+cargo run --release -- check
+```
+
+For each of `player`, `lighting`, `graphics`, `display` and this
+repository it runs clippy (`-D warnings`) and the tests, then builds the
+tools for release and runs them together at a level (`smoke` unless
+`--level` names another, `none` to leave it out). It carries on past a
+failure, so one run says all that is wrong. `check.md`, in
+`runs/check-<system>-<arch>`, is the page to read or to send on: what
+passed, each test that failed by name, the computer and compiler, and the
+branch and commit of each repository. Beside it are the logs. It exits 0
+only when everything passed.
+
+| Option | |
+|---|---|
+| `--only <repo>` | just that repository's lints and tests; may be repeated |
+| `--level <name>` | `smoke`, `short`, `long`, `day`, `festival` or `none` |
+| `--light` | passes `--light` to the level, for a computer with no GPU |
+| `--no-lints` | leaves clippy out |
+| `--out <folder>` | where to keep it |
+
+This is how the systems are covered for now: by hand, on a computer of
+each kind, before a release and after anything that touches code written
+for one system.
+
+| On | Lints and tests | The tools together |
+|---|---|---|
+| Linux | yes | yes |
+| macOS | yes | yes, once the rig has been proven there (see "On a Mac") |
+| Windows | yes | not yet: the rig has no Windows part. `check` says so and carries on |
+| Raspberry Pi 5 | yes, run on the Pi itself | yes with the Linux packages above; a level made for its screen and decoder is still to come |
+
+To set a computer up: install Rust with `rustup`, clone the five
+repositories side by side, and run the command from this one. The
+toolchain each repository pins is fetched the first time.
+
+`check` needs nothing of the tools to build itself, so it still runs, and
+says which did not build, where one of them does not compile.
+
+### Later, on GitHub Actions
+
+`check` is the whole of what a hosted or self-hosted runner would be
+asked to do: check the five repositories out side by side, run
+`cargo run --release -- check`, and keep its folder as the run's
+artifact. Hosted macOS and Windows runners have no GPU and one screen, so
+there the level would be `none` or `smoke --light`; a Mac, a PC and a Pi
+kept as self-hosted runners could run the full levels. Nothing in `check`
+knows where it is run.
+
 ## Before a push
 
 ```sh
