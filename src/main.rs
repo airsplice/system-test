@@ -433,7 +433,7 @@ options for level:
             libc::signal(libc::SIGTERM, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
         }
         let mut summary = format!("# Airsplice system test, level {name}\n\n| Part | Command | Result | Took | Report |\n|---|---|---|---|---|\n");
-        let mut all = true;
+        let (mut all, mut why) = (true, String::new());
         for (i, (part, command)) in parts.iter().enumerate() {
             let folder = format!("{}-{part}", i + 1);
             let written = command.join(" ");
@@ -451,12 +451,26 @@ options for level:
             };
             all &= status.success();
             summary += &format!("| {part} | `{written}` | {result} | {} | `{folder}/report.md` |\n", clock(began.elapsed().as_secs_f64()));
+            // Say why here, so nobody has to open the part's report to
+            // learn what to look at.
+            if !status.success() {
+                let found = reasons(&std::fs::read_to_string(dir.join(&folder).join("report.md")).unwrap_or_default());
+                let found = if found.is_empty() { vec!["- it wrote no reasons: see what it printed above".to_string()] } else { found };
+                why += &format!("\nWhy {part} {result}:\n\n{}\n", found.join("\n"));
+            }
         }
+        summary += &why;
         let summary = summary.replacen("\n\n|", &format!("\n\n{}\n\n|", if all { "**Passed.**" } else { "**Failed.**" }), 1);
         std::fs::write(dir.join("summary.md"), &summary)?;
         println!("{summary}");
         eprintln!("the level is in {}", dir.display());
         Ok(all)
+    }
+
+    /// The reasons a report gives for having failed: the list under its
+    /// verdict.
+    fn reasons(report: &str) -> Vec<String> {
+        report.lines().skip_while(|l| !l.starts_with("**Failed.**")).skip(1).skip_while(|l| l.is_empty()).take_while(|l| l.starts_with("- ")).map(str::to_string).collect()
     }
 
     /// Measure the tools and the signals, `t` seconds into the run. False
@@ -1175,6 +1189,13 @@ options for level:
                     assert!(options(mode, &args).is_ok(), "{command:?}");
                 }
             }
+        }
+
+        #[test]
+        fn a_failed_report_gives_its_reasons() {
+            let report = "# Day\n\n**Failed.**\n\n- player: memory grew from 300 MiB to 400 MiB\n- 2 of 90 steps failed\n\nRan for 24 m.\n\n## Under\n\n- a show\n";
+            assert_eq!(reasons(report), ["- player: memory grew from 300 MiB to 400 MiB", "- 2 of 90 steps failed"]);
+            assert!(reasons("# Day\n\n**Passed.**\n\nRan for 24 m.\n\n- a show\n").is_empty() && reasons("").is_empty());
         }
 
         #[test]
