@@ -49,15 +49,23 @@ pub fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
+/// Where `build` builds the tools: this repository's `target/apps`, or
+/// the folder `AIRSPLICE_TEST_APPS` names. Two computers that share one
+/// checkout (a container and its host) each need their own, or each
+/// overwrites the other's binaries with ones it cannot run.
+fn apps() -> PathBuf {
+    std::env::var_os("AIRSPLICE_TEST_APPS").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps"))
+}
+
 /// Where `build` puts the tools' binaries.
 pub fn default_binaries() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps/release")
+    apps().join("release")
 }
 
 /// Build every tool from the checkout beside this one, in release, into
 /// this repository's target folder (the tools' own are left alone).
 pub fn build() -> Result<()> {
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps");
+    let target = apps();
     for (repo, _) in TOOLS {
         let dir = workspace().join(repo);
         if !dir.join("Cargo.toml").is_file() {
