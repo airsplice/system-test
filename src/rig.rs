@@ -205,6 +205,21 @@ pub struct Rig {
     /// be heard. When it does not, a player's clock runs away with it and
     /// nothing can be said of its pace.
     pub sound_keeps_time: bool,
+    /// What keeps the screens lit for as long as the rig stands, where the
+    /// computer would otherwise put a screen saver over the tools.
+    awake: Option<Child>,
+}
+
+/// Keeps the computer and its screens awake until it is killed. A Mac
+/// left alone starts its screen saver or sleeps its screens, and from
+/// then on the screen saver is what is read off every screen.
+fn awake() -> Option<Child> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    // As if a key had been pressed, to end a screen saver already up.
+    let _ = Command::new("caffeinate").args(["-u", "-t", "2"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    Command::new("caffeinate").arg("-dims").stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
 }
 
 /// A sound server with one silent output that takes sound at the speed it
@@ -306,6 +321,10 @@ impl Drop for Rig {
         // Lighting first, so nothing is left following a console that has gone.
         for t in self.tools.iter_mut().rev() {
             t.stop();
+        }
+        if let Some(mut awake) = self.awake.take() {
+            let _ = awake.kill();
+            let _ = awake.wait();
         }
         if let Some((mut bus, folder)) = self.bus.take() {
             let _ = bus.kill();
@@ -529,7 +548,7 @@ impl Rig {
         let (bus, sound): (Helper, Helper) = (None, None);
         // A computer's own sound keeps time, and so does a Mac's.
         let sound_keeps_time = sound.is_some() || cfg!(target_os = "macos") || std::env::var_os("AIRSPLICE_TEST_SOUND").is_some_and(|v| v == "system");
-        let mut rig = Rig { tools: Vec::new(), bus, sound, sound_keeps_time };
+        let mut rig = Rig { tools: Vec::new(), bus, sound, sound_keeps_time, awake: awake() };
         #[cfg(target_os = "linux")]
         let mut next = 90;
         for Place { name, binary, monitor, id } in places {

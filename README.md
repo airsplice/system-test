@@ -419,6 +419,14 @@ connections have timed out and fades have jumped. The run notices, by its
 own clock and the calendar's parting, and fails saying how long the
 computer slept: run it again.
 
+On a Mac the rig keeps the computer and its screens awake itself, for as
+long as the tools are up, so no screen saver comes down over them. A
+closed lid or a locked screen still stops it.
+
+`AIRSPLICE_TEST_APPS` names the folder the tools are built into and run
+from, in place of `target/apps`. Give each computer its own when two of
+them share this folder.
+
 ## How it works
 
 | Module | Does |
