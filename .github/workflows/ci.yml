@@ -31,23 +31,23 @@ jobs:
     timeout-minutes: 360
     steps:
       # This repository and the four tools, side by side, as on a
-      # developer's computer: the tools build against ../player.
-      - uses: actions/checkout@v4
+      # developer's computer, for the test to build and run.
+      - uses: actions/checkout@v7
         with:
           path: system-test
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: airsplice/player
           path: player
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: airsplice/lighting
           path: lighting
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: airsplice/graphics
           path: graphics
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: airsplice/display
           path: display
@@ -102,7 +102,7 @@ jobs:
         run: cargo run --release --locked -- level "$LEVEL" --light --keep-going
       - name: Keep the run
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: run
           path: system-test/runs

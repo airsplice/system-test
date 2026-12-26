@@ -261,8 +261,8 @@ mod tests {
     fn stray_art_net_is_never_dmx_for_the_show_s_universes() {
         let mut r = Random::new(99);
         for _ in 0..5000 {
-            if let Some((universe, _)) = crate::artnet::parse(&stray_artnet(&mut r)) {
-                assert!(universe >= 20_000, "universe {universe}");
+            if let Some(u) = airsplice_dmx::parse_artnet(&stray_artnet(&mut r)) {
+                assert!(u.number >= 20_000, "universe {}", u.number);
             }
         }
     }
