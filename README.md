@@ -72,7 +72,8 @@ To test something else, change the show. Open it in the tools to edit it
 ## Running it
 
 It runs on Linux, and is written for macOS (see On a Mac). The four tools' repositories must be checked out beside
-this one, as `player`, `lighting`, `graphics` and `display`, and so must airsplice-common, as `common`.
+this one, as `player`, `lighting`, `graphics` and `display`. The crates they share are in
+[airsplice-common](https://github.com/airsplice/common), which Cargo fetches.
 
 ```sh
 cargo run --release -- build              # build the four tools
