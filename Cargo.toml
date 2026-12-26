@@ -18,11 +18,11 @@ anyhow = "1"
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # The tools' own file reader and OMT receiver, from the player checkout
 # beside this one, as the other tools use them.
-airsplice-file = { path = "../player/crates/file" }
-airsplice-omt = { path = "../player/crates/omt" }
+airsplice-file = { path = "../common/crates/file" }
+airsplice-omt = { path = "../common/crates/omt" }
 # The console's fixture library, from the lighting checkout: the festival
 # show patches real fixtures, and works out their bytes as the console does.
-airsplice-fixture = { path = "../lighting/crates/fixture" }
+airsplice-fixture = { path = "../common/crates/fixture" }
 libc = "0.2"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }

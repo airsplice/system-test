@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 360
     steps:
       # This repository and the four tools, side by side, as on a
-      # developer's computer: the tools build against ../player.
+      # developer's computer, for the test to build and run.
       - uses: actions/checkout@v4
         with:
           path: system-test
