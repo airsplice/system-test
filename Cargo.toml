@@ -18,6 +18,8 @@ anyhow = "1"
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # The tools' own file reader and OMT receiver, from the player checkout
 # beside this one, as the other tools use them.
+# Art-Net and sACN packets, as Lighting sends and Player receives them.
+airsplice-dmx = { path = "../common/crates/dmx" }
 airsplice-file = { path = "../common/crates/file" }
 airsplice-omt = { path = "../common/crates/omt" }
 # The console's fixture library, from the lighting checkout: the festival

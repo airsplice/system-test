@@ -83,7 +83,7 @@ mod app {
 
     use anyhow::{Context as _, Result, bail};
 
-    use crate::artnet::{self, Dmx};
+    use crate::artnet::Dmx;
     use crate::day;
     use crate::festival;
     use crate::heavy;
@@ -688,7 +688,7 @@ options for level:
             let highest = show.section("lighting")["patch"].as_array().into_iter().flatten().filter_map(|f| f["at"]["dmx"]["universe"].as_u64()).max().unwrap_or(1);
             Dmx::listen_sacn(highest as u16)?
         } else {
-            Dmx::listen(artnet::PORT)?
+            Dmx::listen(airsplice_dmx::ARTNET_PORT)?
         };
         let discovery = Arc::new(Mutex::new(airsplice_omt::Discovery::start().context("starting OMT discovery")?));
         let mut rig = Rig::start(&show, &o.binaries, &dir, o.screens)?;
@@ -736,7 +736,7 @@ options for level:
             record.conditions.push("No sound server to run (`pulseaudio`): the tools' silent sound device takes sound as fast as it is given, so Player's clock runs away with a film and nothing here says how well it keeps its pace".into());
         }
         let feed = show_path.with_file_name("scores.csv");
-        let plan = Plan { flood: o.flood, viewers: o.viewers, feed: (o.mode == Mode::Stress && feed.is_file()).then_some(feed), player_osc: 8000, graphics_osc: 8100, lighting_osc: rig::LIGHTING_OSC, artnet: artnet::PORT, seed: o.seed };
+        let plan = Plan { flood: o.flood, viewers: o.viewers, feed: (o.mode == Mode::Stress && feed.is_file()).then_some(feed), player_osc: 8000, graphics_osc: 8100, lighting_osc: rig::LIGHTING_OSC, artnet: airsplice_dmx::ARTNET_PORT, seed: o.seed };
         let pressure = Pressure::start(&plan, &names, discovery.clone());
         if o.mode == Mode::Stress && o.show.is_none() {
             let dimmers = 412 + 512 * (o.universes as u32 - 1);
