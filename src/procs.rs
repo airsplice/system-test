@@ -74,7 +74,13 @@ pub fn usage(pid: u32) -> Option<Usage> {
         let mut base = Timebase { numer: 1, denom: 1 };
         mach_timebase_info(&mut base);
         let nanos = (info.pti_total_user + info.pti_total_system) as f64 * base.numer as f64 / base.denom.max(1) as f64;
-        let files = libc::proc_pidinfo(pid as libc::c_int, LIST_FILES, 0, std::ptr::null_mut(), 0).max(0) / ONE_FILE;
+        // Asked with no buffer it says how much room the list could
+        // need, which is the size of the process's table of files and
+        // moves in steps (45, 70, 84 entries) however many are open.
+        // Filled into a buffer of that size it says how many there are.
+        let room = libc::proc_pidinfo(pid as libc::c_int, LIST_FILES, 0, std::ptr::null_mut(), 0).max(0);
+        let mut list = vec![0u8; room as usize];
+        let files = if room > 0 { libc::proc_pidinfo(pid as libc::c_int, LIST_FILES, 0, list.as_mut_ptr().cast(), room).max(0) / ONE_FILE } else { 0 };
         Some(Usage { memory: info.pti_resident_size as f64 / (1024.0 * 1024.0), cpu_seconds: nanos / 1e9, threads: info.pti_threadnum as u64, open_files: files as u64 })
     }
 }

@@ -57,6 +57,15 @@ pub struct Record {
     /// Anything else that failed the run: a tool that exited, a panic in a
     /// log.
     pub faults: Vec<String>,
+    /// Seconds into the run before which nothing is judged for growth,
+    /// when that is later than the usual warm-up: a show day has been
+    /// through one whole session, so every kind of clip has played once.
+    pub warm: f64,
+    /// When the run began by the calendar's clock, worked out the first
+    /// time it is asked, and how long the computer has been found asleep
+    /// since (see [`Record::awake`]).
+    began: Option<std::time::SystemTime>,
+    slept: f64,
     metrics: std::io::BufWriter<std::fs::File>,
     step_log: std::io::BufWriter<std::fs::File>,
 }
@@ -67,6 +76,14 @@ fn median(values: &[f64]) -> f64 {
     if v.is_empty() { 0.0 } else { v[v.len() / 2] }
 }
 
+/// How much longer the calendar says a run has gone on than the run's own
+/// clock does, beyond the sleeps already counted, when that is long enough
+/// to be the computer having slept and not a clock being set.
+fn sleep(by_calendar: f64, by_run: f64, counted: f64) -> Option<f64> {
+    let gap = by_calendar - by_run - counted;
+    (gap > 5.0).then_some(gap)
+}
+
 fn percentile(values: &[f64], part: f64) -> f64 {
     let mut v = values.to_vec();
     v.sort_by(f64::total_cmp);
@@ -74,11 +91,11 @@ fn percentile(values: &[f64], part: f64) -> f64 {
 }
 
 /// The medians of the first and last thirds of a series after its warm-up
-/// (the first minute, or tenth of the run if longer); none when too few
-/// samples are left to say.
-pub fn drift(series: &[(f64, f64)]) -> Option<(f64, f64)> {
+/// (the first minute, a tenth of the run, or `floor` seconds, whichever
+/// is longest); none when too few samples are left to say.
+pub fn drift(series: &[(f64, f64)], floor: f64) -> Option<(f64, f64)> {
     let end = series.last()?.0;
-    let warm = 60f64.max(end * 0.1);
+    let warm = 60f64.max(end * 0.1).max(floor);
     let kept: Vec<f64> = series.iter().filter(|(t, _)| *t >= warm).map(|(_, v)| *v).collect();
     if kept.len() < ENOUGH {
         return None;
@@ -93,7 +110,22 @@ impl Record {
         writeln!(metrics, "seconds,subject,measure,value")?;
         let mut step_log = std::io::BufWriter::new(std::fs::File::create(dir.join("steps.csv"))?);
         writeln!(step_log, "pass,step,seconds,passed,problems")?;
-        Ok(Record { series: BTreeMap::new(), steps: Vec::new(), injected: Vec::new(), conditions: Vec::new(), faults: Vec::new(), metrics, step_log })
+        Ok(Record { series: BTreeMap::new(), steps: Vec::new(), injected: Vec::new(), conditions: Vec::new(), faults: Vec::new(), warm: 0.0, began: None, slept: 0.0, metrics, step_log })
+    }
+
+    /// Notice the computer having slept: call it with the run's own time
+    /// whenever the tools are measured. A run is timed by a clock that
+    /// stops while the computer sleeps, and the calendar's does not, so
+    /// the two part by the length of a sleep. A run that was slept through
+    /// is no test: connections time out, fades jump, and a run of
+    /// minutes takes hours. It fails, saying so.
+    pub fn awake(&mut self, seconds: f64) {
+        let began = *self.began.get_or_insert_with(|| std::time::SystemTime::now() - std::time::Duration::from_secs_f64(seconds.max(0.0)));
+        let by_calendar = began.elapsed().map(|d| d.as_secs_f64()).unwrap_or(seconds);
+        if let Some(gap) = sleep(by_calendar, seconds, self.slept) {
+            self.slept += gap;
+            self.faults.push(format!("the computer slept for about {gap:.0} s, {seconds:.0} s into the run: a run that was slept through is not a fair test, so run it again"));
+        }
     }
 
     pub fn sample(&mut self, seconds: f64, subject: &str, measure: &'static str, value: f64) {
@@ -131,7 +163,7 @@ impl Record {
             let values: Vec<f64> = series.iter().map(|(_, v)| *v).collect();
             match *measure {
                 "memory_mib" | "threads" | "open_files" => {
-                    let Some((first, last)) = drift(series) else { continue };
+                    let Some((first, last)) = drift(series, self.warm) else { continue };
                     let (slack, what, unit) = match *measure {
                         "memory_mib" => (MEMORY_SLACK.max(first * MEMORY_SLACK_PART), "memory", " MiB"),
                         "threads" => (THREAD_SLACK, "threads", ""),
@@ -184,6 +216,9 @@ impl Record {
         }
 
         let _ = writeln!(r, "## Steps\n\nSeconds from the key press in Lighting to everything expected being on stage, and the median to each link on the way: the DMX on the wire, what Player and Graphics send, and what the Displays show.\n");
+        if self.steps.iter().any(|s| s.name.ends_with(", held")) {
+            let _ = writeln!(r, "A row that ends \"held\" is the time the show then stayed as it was, watched all the while; it fails if the stage stopped being as expected for more than a few seconds.\n");
+        }
         let _ = writeln!(r, "| Step | Runs | Failed | Median | 95th | Slowest | DMX | Sent | Shown |\n|---|---|---|---|---|---|---|---|---|");
         let mut names: Vec<&str> = Vec::new();
         for s in &self.steps {
@@ -235,7 +270,7 @@ impl Record {
         let _ = writeln!(r, "| Tool | Memory first, MiB | Memory last | Memory peak | Processor mean, % | Processor peak | Threads first | Threads last | Open files first | Open files last |\n|---|---|---|---|---|---|---|---|---|---|");
         let subjects: Vec<String> = self.series.keys().filter(|(_, m)| *m == "memory_mib").map(|(s, _)| s.clone()).collect();
         let pair = |subject: &str, measure: &'static str| -> (String, String) {
-            match self.series.get(&(subject.to_string(), measure)).and_then(|s| drift(s)) {
+            match self.series.get(&(subject.to_string(), measure)).and_then(|s| drift(s, self.warm)) {
                 Some((a, b)) => (format!("{a:.0}"), format!("{b:.0}")),
                 None => ("-".into(), "-".into()),
             }
@@ -260,7 +295,11 @@ impl Record {
         let rate = self.values("lighting", "dmx_packets_a_second");
         let gap = self.values("lighting", "dmx_longest_gap_s");
         let _ = writeln!(r, "| DMX from Lighting | {:.1} | {:.1} | {:.2} | {:.0} | |", rate.iter().sum::<f64>() / rate.len().max(1) as f64, rate.iter().copied().fold(f64::INFINITY, f64::min).min(9999.0), gap.iter().copied().fold(0.0, f64::max), total("lighting", "dmx_late_packets"));
-        for s in ["player", "graphics"] {
+        for s in ["player", "player-2", "graphics"] {
+            // The second Player is there only with `--screens`.
+            if s == "player-2" && !self.series.contains_key(&(s.to_string(), "omt_pictures_a_second")) {
+                continue;
+            }
             let rate = self.values(s, "omt_pictures_a_second");
             let gap = self.values(s, "omt_longest_gap_s");
             let _ = writeln!(
@@ -296,6 +335,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("airsplice-system-test-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
         (Record::new(&dir).unwrap(), dir)
+    }
+
+    #[test]
+    fn a_sleep_is_told_from_a_clock_that_drifts() {
+        assert_eq!(sleep(100.4, 100.0, 0.0), None);
+        assert_eq!(sleep(700.0, 100.0, 0.0), Some(600.0));
+        // The same sleep is counted once.
+        assert_eq!(sleep(701.0, 101.0, 600.0), None);
+        assert_eq!(sleep(1000.0, 200.0, 600.0), Some(200.0));
     }
 
     #[test]

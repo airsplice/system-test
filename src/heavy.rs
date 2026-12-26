@@ -20,7 +20,7 @@ pub struct Load {
 
 /// JSON as YAML, with whole-number keys as numbers: a cue's moves are by
 /// channel number.
-fn yaml(v: &Value) -> serde_norway::Value {
+pub(crate) fn yaml(v: &Value) -> serde_norway::Value {
     match v {
         Value::Object(m) => serde_norway::Value::Mapping(m.iter().map(|(k, v)| (k.parse::<u64>().map_or_else(|_| k.clone().into(), Into::into), yaml(v))).collect()),
         Value::Array(a) => serde_norway::Value::Sequence(a.iter().map(yaml).collect()),
@@ -30,12 +30,12 @@ fn yaml(v: &Value) -> serde_norway::Value {
 
 /// The dimmers' slots: universe 1 from address 101, clear of Player's
 /// channels, and every address of the universes after it.
-fn slots(universes: u16) -> Vec<(u16, u16)> {
+pub(crate) fn slots(universes: u16) -> Vec<(u16, u16)> {
     (1..=universes.max(1)).flat_map(|u| (if u == 1 { 101 } else { 1 }..=512).map(move |a| (u, a))).collect()
 }
 
 /// The channel a dimmer is worked by.
-fn channel(universe: u16, address: u16) -> u32 {
+pub(crate) fn channel(universe: u16, address: u16) -> u32 {
     universe as u32 * 1000 + address as u32
 }
 
@@ -66,8 +66,22 @@ fn levels(universes: u16, odd: u8, even: u8, player: &[(u16, u8)]) -> Value {
 }
 
 /// A clip's level on Player's clip channel, 0 to 1.
-fn clip(n: u32) -> f64 {
+pub(crate) fn clip(n: u32) -> f64 {
     (n as f64 / 255.0 * 1e6).round() / 1e6
+}
+
+/// The fixture types the generated shows patch: a dimmer, and Player.
+pub(crate) fn types() -> Value {
+    json!([
+        { "key": "airsplice/dimmer", "manufacturer": "", "model": "Dimmer", "modes": [{ "name": "1 channel", "protocol": "dmx", "controls": [{ "name": "Intensity", "attribute": "intensity", "dmx": [1], "default": 0 }] }] },
+        { "key": "airsplice/player", "manufacturer": "Airsplice", "model": "Player", "modes": [{ "name": "4 channels", "protocol": "dmx", "controls": [
+            { "name": "Clip", "attribute": "clip", "dmx": [1], "default": 0 },
+            { "name": "Control", "attribute": "media-control", "dmx": [2], "default": 0, "ranges": [
+                { "from": 0, "to": 9, "label": "Playlist" }, { "from": 10, "to": 49, "label": "Once, hold" }, { "from": 50, "to": 89, "label": "Loop" },
+                { "from": 90, "to": 129, "label": "Once, black" }, { "from": 130, "to": 169, "label": "Pause" }, { "from": 170, "to": 209, "label": "Stop" } ] },
+            { "name": "Intensity", "attribute": "intensity", "dmx": [3], "default": 0 },
+            { "name": "Volume", "attribute": "volume", "dmx": [4], "default": 255 } ] }] },
+    ])
 }
 
 pub fn show(load: Load) -> Value {
@@ -90,7 +104,10 @@ pub fn show(load: Load) -> Value {
         { "number": 2, "label": "Film", "fade": 0, "moves": moves(u, 0.5, 0.5, json!({ "Clip": clip(2), "Control": 0.2745 })), "osc": osc(&["take/2", "take/3"]) },
         { "number": 3, "label": "Chase A", "fade": 0.5, "follow": 0.6, "moves": moves(u, 0.0, 1.0, json!({})), "osc": osc(&["take/5"]) },
         { "number": 4, "label": "Chase B", "fade": 0.5, "follow": 0.6, "moves": moves(u, 1.0, 0.0, json!({})), "osc": osc(&["take/6"]) },
-        { "number": 5, "label": "Chase C", "fade": 0.5, "moves": moves(u, 0.2, 0.8, json!({})), "osc": osc(&["take/7"]) },
+        // Not on the way from A to B (where odd and even add up to full),
+        // or the step that waits for C could pass half way through that
+        // fade, and the next GO would land a cue short.
+        { "number": 5, "label": "Chase C", "fade": 0.5, "moves": moves(u, 0.2, 0.6, json!({})), "osc": osc(&["take/7"]) },
         { "number": 6, "label": "Hold", "fade": 1, "moves": moves(u, 0.25, 0.25, json!({ "Clip": clip(3), "Control": 0, "Intensity": 0.5 })), "osc": osc(&["out/1"]) },
         { "number": 7, "label": "Small film", "fade": 0, "moves": moves(u, 0.25, 0.25, json!({ "Clip": clip(4), "Control": 0.2745, "Intensity": 1 })) },
         { "number": 8, "label": "Blackout", "fade": 1, "moves": moves(u, 0.0, 0.0, json!({ "Clip": 0, "Intensity": 0, "Volume": 0 })), "osc": osc(&["out"]) },
@@ -148,7 +165,7 @@ pub fn show(load: Load) -> Value {
         { "name": "GO 2 Film", "press": "go", "within": 10,
           "expect": { "dmx": levels(u, 128, 128, &[(1, 2), (2, 70), (3, 255)]), "player": { "playing": true, "sound": true }, "graphics": [strap_on, bug_on] } },
         { "name": "GO 3 Chase, two follows", "press": "go", "within": 10,
-          "expect": { "dmx": levels(u, 51, 204, &[(1, 2)]), "player": { "playing": true, "sound": true }, "graphics": [strap_on, bug_on] } },
+          "expect": { "dmx": levels(u, 51, 153, &[(1, 2)]), "player": { "playing": true, "sound": true }, "graphics": [strap_on, bug_on] } },
         { "name": "GO 6 Hold", "press": "go", "within": 10, "fade": { "slot": 102, "to": 64, "seconds": 1 },
           "expect": { "dmx": levels(u, 64, 64, &[(1, 3), (2, 0), (3, 128)]), "player": { "color": "#000080" }, "graphics": [strap_off, bug_on] } },
         { "name": "GO 7 Small film", "press": "go", "within": 10,
@@ -170,16 +187,7 @@ pub fn show(load: Load) -> Value {
             "output": { "protocol": "artnet", "osc_host": "127.0.0.1", "osc_port": 8100, "msc_device": 127, "msc_format": "all" },
             "patch": patch,
             "cues": cues,
-            "types": [
-                { "key": "airsplice/dimmer", "manufacturer": "", "model": "Dimmer", "modes": [{ "name": "1 channel", "protocol": "dmx", "controls": [{ "name": "Intensity", "attribute": "intensity", "dmx": [1], "default": 0 }] }] },
-                { "key": "airsplice/player", "manufacturer": "Airsplice", "model": "Player", "modes": [{ "name": "4 channels", "protocol": "dmx", "controls": [
-                    { "name": "Clip", "attribute": "clip", "dmx": [1], "default": 0 },
-                    { "name": "Control", "attribute": "media-control", "dmx": [2], "default": 0, "ranges": [
-                        { "from": 0, "to": 9, "label": "Playlist" }, { "from": 10, "to": 49, "label": "Once, hold" }, { "from": 50, "to": 89, "label": "Loop" },
-                        { "from": 90, "to": 129, "label": "Once, black" }, { "from": 130, "to": 169, "label": "Pause" }, { "from": 170, "to": 209, "label": "Stop" } ] },
-                    { "name": "Intensity", "attribute": "intensity", "dmx": [3], "default": 0 },
-                    { "name": "Volume", "attribute": "volume", "dmx": [4], "default": 255 } ] }] },
-            ],
+            "types": types(),
         },
         "display": { "version": 1, "outputs_on": true },
         "test": { "steps": steps },

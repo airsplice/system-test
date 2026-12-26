@@ -24,6 +24,21 @@ pub fn parse(packet: &[u8]) -> Option<(u16, &[u8])> {
     Some((universe, packet.get(18..18 + len)?))
 }
 
+/// sACN's port.
+pub const SACN_PORT: u16 = 5568;
+
+/// A universe (numbered from 0 here, though sACN's own start at 1) and
+/// its levels, from an sACN (E1.31) data packet. Other start codes than
+/// plain levels are passed over.
+pub fn parse_sacn(packet: &[u8]) -> Option<(u16, &[u8])> {
+    if packet.len() < 126 || &packet[4..16] != b"ASC-E1.17\0\0\0" || packet[18..22] != [0, 0, 0, 4] || packet[40..44] != [0, 0, 0, 2] || packet[125] != 0 {
+        return None;
+    }
+    let universe = u16::from_be_bytes([packet[113], packet[114]]).checked_sub(1)?;
+    let count = (u16::from_be_bytes([packet[123], packet[124]]) as usize).checked_sub(1)?;
+    Some((universe, packet.get(126..126 + count)?))
+}
+
 /// A fade being timed on one slot: when its level first moved, when it
 /// reached where it was going, and whether it ever went the wrong way.
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +51,8 @@ struct Timing {
     moved: Option<Instant>,
     arrived: Option<Instant>,
     steady: bool,
+    /// The most the level changed from one packet to the next on the way.
+    jump: u8,
 }
 
 impl Timing {
@@ -53,6 +70,9 @@ impl Timing {
         if self.moved.is_some() && level.abs_diff(self.to) > self.last.abs_diff(self.to) {
             self.steady = false;
         }
+        if self.moved.is_some() && self.arrived.is_none() {
+            self.jump = self.jump.max(level.abs_diff(self.last));
+        }
         self.last = level;
         if level == self.to && self.moved.is_some() {
             self.arrived = Some(now);
@@ -68,6 +88,9 @@ pub struct Timed {
     pub seconds: f64,
     /// It never stepped back towards where it came from.
     pub steady: bool,
+    /// How much of the way the biggest step from one packet to the next
+    /// was, 0 to 1: a fade sent smoothly goes in many small steps.
+    pub jump: f64,
 }
 
 /// A packet this long after the one before it is late: DMX goes out every
@@ -96,6 +119,9 @@ pub struct Cadence {
     pub late: u64,
 }
 
+/// What reads a packet: its universe, from 0, and its levels.
+type Parse = fn(&[u8]) -> Option<(u16, &[u8])>;
+
 pub struct Dmx {
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
@@ -103,19 +129,43 @@ pub struct Dmx {
 }
 
 impl Dmx {
+    /// Listen for Art-Net on `port`.
     pub fn listen(port: u16) -> Result<Dmx> {
+        Dmx::hear(Dmx::socket(port).with_context(|| format!("listening for Art-Net on UDP port {port}"))?, parse)
+    }
+
+    /// Listen for sACN sent to the groups of universes 1 to `universes`.
+    pub fn listen_sacn(universes: u16) -> Result<Dmx> {
+        let socket = Dmx::socket(SACN_PORT).with_context(|| format!("listening for sACN on UDP port {SACN_PORT}"))?;
+        for universe in 1..=universes.max(1) {
+            let [hi, lo] = universe.to_be_bytes();
+            socket.join_multicast_v4(&Ipv4Addr::new(239, 255, hi, lo), &Ipv4Addr::UNSPECIFIED).with_context(|| format!("joining the sACN group of universe {universe}"))?;
+        }
+        Dmx::hear(socket, parse_sacn)
+    }
+
+    /// A socket on `port`, shared with Player, which listens there too:
+    /// broadcasts and multicasts are copied to every listener.
+    fn socket(port: u16) -> Result<UdpSocket> {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(socket2::Protocol::UDP))?;
-        // Shared with Player, which listens here too; broadcasts are
-        // copied to every listener.
         socket.set_reuse_address(true)?;
-        socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into()).with_context(|| format!("listening for Art-Net on UDP port {port}"))?;
-        let socket: UdpSocket = socket.into();
+        // macOS and the BSDs need this too, from every socket on the
+        // port, as Player sets it: without it the test hears nothing
+        // there. Not on Linux, where it would deal packets out between
+        // the sockets and not copy them.
+        #[cfg(not(target_os = "linux"))]
+        socket.set_reuse_port(true)?;
+        socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
+        Ok(socket.into())
+    }
+
+    fn hear(socket: UdpSocket, parse: Parse) -> Result<Dmx> {
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
         let state = Arc::new(Mutex::new(State::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (s, st) = (state.clone(), stop.clone());
         let thread = std::thread::Builder::new().name("artnet-in".into()).spawn(move || {
-            let mut buf = [0u8; 1024];
+            let mut buf = [0u8; 2048];
             while !st.load(Ordering::Relaxed) {
                 let Ok((n, _)) = socket.recv_from(&mut buf) else { continue };
                 let Some((universe, levels)) = parse(&buf[..n]) else { continue };
@@ -176,7 +226,7 @@ impl Dmx {
     pub fn time_fade(&self, universe: u16, address: u16, to: u8) {
         let mut s = self.state.lock().unwrap();
         let last = s.universes.get(&universe.saturating_sub(1)).map_or(0, |u| u[address.saturating_sub(1) as usize % 512]);
-        s.timing = Some(Timing { universe: universe.saturating_sub(1), slot: address.saturating_sub(1) as usize, to, from: None, last, moved: None, arrived: None, steady: true });
+        s.timing = Some(Timing { universe: universe.saturating_sub(1), slot: address.saturating_sub(1) as usize, to, from: None, last, moved: None, arrived: None, steady: true, jump: 0 });
     }
 
     /// Forget every level heard: the sender was started again, and what
@@ -188,7 +238,8 @@ impl Dmx {
     /// How the timed fade went, once it has arrived.
     pub fn timed(&self) -> Option<Timed> {
         let t = self.state.lock().unwrap().timing?;
-        Some(Timed { seconds: (t.arrived? - t.moved?).as_secs_f64(), steady: t.steady })
+        let way = t.from?.abs_diff(t.to).max(1) as f64;
+        Some(Timed { seconds: (t.arrived? - t.moved?).as_secs_f64(), steady: t.steady, jump: t.jump as f64 / way })
     }
 }
 
@@ -204,6 +255,37 @@ impl Drop for Dmx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fade_remembers_its_biggest_step() {
+        let mut t = Timing { universe: 0, slot: 1, to: 200, from: None, last: 0, moved: None, arrived: None, steady: true, jump: 0 };
+        let now = Instant::now();
+        for level in [0, 10, 20, 120, 130, 200, 200] {
+            t.hear(level, now);
+        }
+        assert_eq!((t.jump, t.from, t.steady), (100, Some(0), true));
+    }
+
+    #[test]
+    fn an_sacn_data_packet_is_its_universe_from_0_and_its_levels() {
+        // As E1.31 lays it out: root, framing, then the levels after
+        // their start code.
+        let mut p = vec![0u8; 126 + 512];
+        p[..4].copy_from_slice(&[0, 0x10, 0, 0]);
+        p[4..16].copy_from_slice(b"ASC-E1.17\0\0\0");
+        p[18..22].copy_from_slice(&[0, 0, 0, 4]);
+        p[40..44].copy_from_slice(&[0, 0, 0, 2]);
+        p[113..115].copy_from_slice(&3u16.to_be_bytes());
+        p[123..125].copy_from_slice(&513u16.to_be_bytes());
+        p[126] = 7;
+        p[126 + 511] = 9;
+        let (universe, levels) = parse_sacn(&p).unwrap();
+        assert_eq!((universe, levels.len(), levels[0], levels[511]), (2, 512, 7, 9));
+        // Not levels: another start code. Not sACN: Art-Net.
+        p[125] = 0xDD;
+        assert!(parse_sacn(&p).is_none());
+        assert!(parse_sacn(b"Art-Net\0").is_none());
+    }
 
     fn artdmx(universe: u16, levels: &[u8]) -> Vec<u8> {
         let mut p = b"Art-Net\0".to_vec();
@@ -271,14 +353,14 @@ mod tests {
     #[test]
     fn the_tail_of_the_fade_before_is_not_a_step_back() {
         let t0 = Instant::now();
-        let mut t = Timing { universe: 0, slot: 1, to: 64, from: None, last: 203, moved: None, arrived: None, steady: true };
+        let mut t = Timing { universe: 0, slot: 1, to: 64, from: None, last: 203, moved: None, arrived: None, steady: true, jump: 0 };
         // Cue 5's last step (203 to 204), then the new fade down.
         for level in [203, 204, 204, 190, 120, 64] {
             t.hear(level, t0);
         }
         assert!(t.steady && t.arrived.is_some());
         // A step up once it has begun to fall is still caught.
-        let mut t = Timing { universe: 0, slot: 1, to: 64, from: None, last: 203, moved: None, arrived: None, steady: true };
+        let mut t = Timing { universe: 0, slot: 1, to: 64, from: None, last: 203, moved: None, arrived: None, steady: true, jump: 0 };
         for level in [204, 190, 192, 64] {
             t.hear(level, t0);
         }

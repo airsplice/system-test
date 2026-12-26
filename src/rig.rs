@@ -11,6 +11,11 @@
 //! | graphics | follows the OSC, shares its picture over OMT |
 //! | display-player | shows Player's OMT full screen |
 //! | display-graphics | shows Graphics' OMT full screen |
+//!
+//! With `--screens` there are three more: `player-2` (a second Player,
+//! sharing as `PLAYER_2`, OSC on 8001, DMX at address 11), `display-player-2`
+//! (showing it) and `display-player-b` (a second Display showing the first
+//! Player).
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -27,6 +32,14 @@ use crate::show::Show;
 /// The port Lighting takes GO and BACK on.
 pub const LIGHTING_OSC: u16 = 8200;
 
+/// What the second Player shares as. Not "Airsplice Player 2", which is
+/// what Player would call a second one that took the first's name.
+pub const PLAYER_2: &str = "Airsplice Player Two";
+/// What Player shares as, with no name given to its playlist.
+pub const PLAYER: &str = "Airsplice Player";
+/// Where the second Player takes OSC.
+pub const PLAYER_2_OSC: u16 = 8001;
+
 /// The tools, by the name of their repository and of their binary.
 pub const TOOLS: [(&str, &str); 4] = [("player", "airsplice-player"), ("lighting", "airsplice-lighting"), ("graphics", "airsplice-graphics"), ("display", "airsplice-display")];
 
@@ -36,15 +49,23 @@ pub fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
+/// Where `build` builds the tools: this repository's `target/apps`, or
+/// the folder `AIRSPLICE_TEST_APPS` names. Two computers that share one
+/// checkout (a container and its host) each need their own, or each
+/// overwrites the other's binaries with ones it cannot run.
+fn apps() -> PathBuf {
+    std::env::var_os("AIRSPLICE_TEST_APPS").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps"))
+}
+
 /// Where `build` puts the tools' binaries.
 pub fn default_binaries() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps/release")
+    apps().join("release")
 }
 
 /// Build every tool from the checkout beside this one, in release, into
 /// this repository's target folder (the tools' own are left alone).
 pub fn build() -> Result<()> {
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps");
+    let target = apps();
     for (repo, _) in TOOLS {
         let dir = workspace().join(repo);
         if !dir.join("Cargo.toml").is_file() {
@@ -60,7 +81,8 @@ pub fn build() -> Result<()> {
 }
 
 pub struct Tool {
-    /// `lighting`, `player`, `graphics`, `display-player`, `display-graphics`.
+    /// `lighting`, `player`, `graphics`, `display-player`, `display-graphics`;
+    /// with `--screens` also `player-2`, `display-player-2`, `display-player-b`.
     pub name: &'static str,
     /// Its X server, as `DISPLAY` names it.
     pub display: String,
@@ -170,10 +192,75 @@ impl Tool {
     }
 }
 
+/// Something the rig runs beside the tools, and the folder its socket is in.
+type Helper = Option<(Child, PathBuf)>;
+
 pub struct Rig {
     pub tools: Vec<Tool>,
     /// A session bus of the rig's own, and the folder its socket is in.
-    bus: Option<(Child, PathBuf)>,
+    bus: Helper,
+    /// A sound server of the rig's own, where there is one to run.
+    sound: Helper,
+    /// Whether the tools' sound device takes sound at the speed it would
+    /// be heard. When it does not, a player's clock runs away with it and
+    /// nothing can be said of its pace.
+    pub sound_keeps_time: bool,
+    /// What keeps the screens lit for as long as the rig stands, where the
+    /// computer would otherwise put a screen saver over the tools.
+    awake: Option<Child>,
+}
+
+/// Keeps the computer and its screens awake until it is killed. A Mac
+/// left alone starts its screen saver or sleeps its screens, and from
+/// then on the screen saver is what is read off every screen.
+fn awake() -> Option<Child> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    // As if a key had been pressed, to end a screen saver already up.
+    let _ = Command::new("caffeinate").args(["-u", "-t", "2"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    Command::new("caffeinate").arg("-dims").stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+}
+
+/// A sound server with one silent output that takes sound at the speed it
+/// would be heard, as a sound card does: PulseAudio and its null sink.
+/// With it comes what the tools need in their environment to play into
+/// it. None when there is no `pulseaudio` to run (`AIRSPLICE_TEST_PULSEAUDIO`
+/// names another, with any options it needs).
+#[cfg(target_os = "linux")]
+fn sound_server(dir: &Path, folder: &Path) -> Option<(Child, String)> {
+    let socket = folder.join("pulse");
+    let own = std::env::var("AIRSPLICE_TEST_PULSEAUDIO").unwrap_or_default();
+    let mut words = own.split_whitespace();
+    let home = dir.join("home").join("sound");
+    std::fs::create_dir_all(&home).ok()?;
+    let log = dir.join("sound.log");
+    let spawned = Command::new(words.next().unwrap_or("pulseaudio"))
+        .args(words)
+        .args(["-n", "--daemonize=no", "--exit-idle-time=-1", "--use-pid-file=no"])
+        .arg(format!("--log-target=file:{}", log.display()))
+        .arg("--load=module-null-sink sink_name=rig")
+        .arg(format!("--load=module-native-protocol-unix socket={} auth-anonymous=1", socket.display()))
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &home)
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env_remove("DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = spawned.ok()?;
+    let until = Instant::now() + Duration::from_secs(5);
+    while !socket.exists() {
+        if Instant::now() >= until || child.try_wait().ok().flatten().is_some() {
+            eprintln!("the sound server did not start; see {}", log.display());
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some((child, format!("unix:{}", socket.display())))
 }
 
 /// `AIRSPLICE_TEST_NO_BUS=1`: the tools get no session bus, to try how they start without one.
@@ -235,9 +322,18 @@ impl Drop for Rig {
         for t in self.tools.iter_mut().rev() {
             t.stop();
         }
+        if let Some(mut awake) = self.awake.take() {
+            let _ = awake.kill();
+            let _ = awake.wait();
+        }
         if let Some((mut bus, folder)) = self.bus.take() {
             let _ = bus.kill();
             let _ = bus.wait();
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        if let Some((mut sound, folder)) = self.sound.take() {
+            let _ = sound.kill();
+            let _ = sound.wait();
             let _ = std::fs::remove_dir_all(folder);
         }
     }
@@ -259,25 +355,37 @@ fn seed(show: &Show, config: &Path, name: &str, monitor: &str) -> Result<()> {
             write_json(&config.join("airsplice-lighting/remote.json"), &json!({ "osc": true, "osc_port": LIGHTING_OSC }))?;
             write_json(&config.join("airsplice-lighting/working.json"), &json!({ "file": show.path, "show": show.section("lighting"), "dirty": false }))
         }
-        "player" => write_json(
-            &config.join("airsplice-player/session.json"),
-            &json!({
+        "player" | "player-2" => {
+            let second = name == "player-2";
+            // Player hears what Lighting sends: sACN's first universe is 1,
+            // Art-Net's 0.
+            let (protocol, universe) = if show.section("lighting")["output"]["protocol"] == "sacn" { ("sacn", 1) } else { ("artnet", 0) };
+            let mut session = json!({
                 "playlist": show.clips,
                 "playlist_file": show.path,
                 "autoplay": false,
                 "dissolve": false,
                 "still_seconds": 0,
                 "volume": 1.0,
-                "remote": { "osc": true, "osc_port": 8000, "dmx": true, "dmx_protocol": "artnet", "dmx_universe": 0, "dmx_address": 1, "dmx_wide_clip": false, "dmx_control": true, "dmx_intensity": true, "dmx_volume": true },
+                "remote": { "osc": true, "osc_port": if second { PLAYER_2_OSC } else { 8000 }, "dmx": true, "dmx_protocol": protocol, "dmx_universe": universe, "dmx_address": if second { 11 } else { 1 }, "dmx_wide_clip": false, "dmx_control": true, "dmx_intensity": true, "dmx_volume": true },
                 "sharing": { "omt": true, "width": w, "height": h },
-            }),
-        ),
+            });
+            if second {
+                // The name the playlist shares under; the first Player has none.
+                session["playlist_name"] = json!(PLAYER_2);
+            }
+            write_json(&config.join("airsplice-player/session.json"), &session)
+        }
         "graphics" => {
             write_json(&config.join("airsplice-graphics/working.json"), &json!({ "file": show.path, "project": show.section("graphics"), "dirty": false }))?;
             write_json(&config.join("airsplice-graphics/settings.json"), &json!({ "omt": true, "name": "Airsplice Graphics", "osc": true, "osc_port": 8100 }))
         }
-        "display-player" | "display-graphics" => {
-            let source = airsplice_omt::source_name(if name == "display-player" { "Airsplice Player" } else { "Airsplice Graphics" });
+        "display-player" | "display-graphics" | "display-player-2" | "display-player-b" => {
+            let source = airsplice_omt::source_name(match name {
+                "display-graphics" => "Airsplice Graphics",
+                "display-player-2" => PLAYER_2,
+                _ => PLAYER,
+            });
             write_json(&config.join("airsplice-display/session.json"), &json!({ "routes": { monitor: format!("omt:{source}") }, "outputs_on": true, "file": show.path }))
         }
         _ => bail!("no tool called {name}"),
@@ -330,29 +438,38 @@ struct Place {
     id: String,
 }
 
-/// The tools to start, senders first and the console last.
+/// The tools to start, senders first and the console last; with `screens`
+/// a second Player and two more Displays.
 #[cfg(target_os = "linux")]
-fn places() -> Result<Vec<Place>> {
+fn places(screens: bool) -> Result<Vec<Place>> {
     // The id GPUI gives the one monitor of an X server.
     let place = |name, binary| Place { name, binary, monitor: 1, id: "00000000-0000-0000-0000-000000000000".into() };
-    Ok(vec![
-        place("player", "airsplice-player"),
-        place("graphics", "airsplice-graphics"),
-        place("display-player", "airsplice-display"),
-        place("display-graphics", "airsplice-display"),
-        place("lighting", "airsplice-lighting"),
-    ])
+    let mut places = vec![place("player", "airsplice-player")];
+    if screens {
+        places.push(place("player-2", "airsplice-player"));
+    }
+    places.extend([place("graphics", "airsplice-graphics"), place("display-player", "airsplice-display"), place("display-graphics", "airsplice-display")]);
+    if screens {
+        places.extend([place("display-player-2", "airsplice-display"), place("display-player-b", "airsplice-display")]);
+    }
+    places.push(place("lighting", "airsplice-lighting"));
+    Ok(places)
 }
 
 /// On a Mac a Display takes a whole monitor, so each is started only
 /// for a monitor beyond the main one: the second shows Player, the third
-/// Graphics. `AIRSPLICE_TEST_DISPLAY=main` gives the main monitor to
-/// Player's, covering the desktop for the length of the run.
+/// Graphics, with `screens` the fourth the second Player and the fifth
+/// a second showing the first. `AIRSPLICE_TEST_DISPLAY=main` gives the main
+/// monitor to Player's, covering the desktop for the length of the run.
 #[cfg(target_os = "macos")]
-fn places() -> Result<Vec<Place>> {
+fn places(screens: bool) -> Result<Vec<Place>> {
     let monitors = crate::mac::monitors();
     let place = |name, binary, monitor: usize| Place { name, binary, monitor: monitor as u32 + 1, id: monitors.get(monitor).and_then(|m| crate::mac::uuid(*m)).unwrap_or_default() };
-    let mut places = vec![place("player", "airsplice-player", 0), place("graphics", "airsplice-graphics", 0)];
+    let mut places = vec![place("player", "airsplice-player", 0)];
+    if screens {
+        places.push(place("player-2", "airsplice-player", 0));
+    }
+    places.push(place("graphics", "airsplice-graphics", 0));
     if std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main") {
         places.push(place("display-player", "airsplice-display", 0));
     } else if monitors.len() > 1 {
@@ -361,50 +478,77 @@ fn places() -> Result<Vec<Place>> {
     if monitors.len() > 2 {
         places.push(place("display-graphics", "airsplice-display", 2));
     }
+    if screens && monitors.len() > 3 {
+        places.push(place("display-player-2", "airsplice-display", 3));
+    }
+    if screens && monitors.len() > 4 {
+        places.push(place("display-player-b", "airsplice-display", 4));
+    }
     places.push(place("lighting", "airsplice-lighting", 0));
     Ok(places)
 }
 
 impl Rig {
     /// Start every tool with `show` open, keeping all they write under
-    /// `dir`.
-    pub fn start(show: &Show, binaries: &Path, dir: &Path) -> Result<Rig> {
+    /// `dir`; with `screens` a second Player and two more Displays too.
+    pub fn start(show: &Show, binaries: &Path, dir: &Path, screens: bool) -> Result<Rig> {
         for (_, binary) in TOOLS {
             if !binaries.join(binary).is_file() {
                 bail!("{} is not built: run `cargo run --release -- build` first, or pass --binaries", binaries.join(binary).display());
             }
         }
-        let places = places()?;
+        let places = places(screens)?;
         let mut common: Vec<(String, std::ffi::OsString)> = vec![("RUST_BACKTRACE".into(), "1".into())];
         if std::env::var_os("RUST_LOG").is_none() {
-            common.push(("RUST_LOG".into(), "warn".into()));
+            // With what Player is told to do by remote, so a clip that did not
+            // play can be told from a command that never came.
+            common.push(("RUST_LOG".into(), "warn,airsplice_player::remote=info".into()));
         }
         #[cfg(target_os = "linux")]
-        let bus = {
-            // A silent sound device: the tools play into it at the right
-            // speed of their own clocks, and nothing needs sound hardware.
+        let (bus, sound) = {
+            // A silent sound device, so nothing needs sound hardware. The
+            // one worth having takes sound at the speed it would be heard,
+            // as a card does: a player keeps time by how much its device
+            // has taken. ALSA's own `null` takes all it is given at once,
+            // and is what is left where there is no sound server to run.
+            let own = std::env::var_os("AIRSPLICE_TEST_SOUND").is_some_and(|v| v == "system");
+            // Short, since a socket's path cannot be long.
+            let sockets = std::env::temp_dir().join(format!("airsplice-system-test-{}-sound", std::process::id()));
+            std::fs::create_dir_all(&sockets)?;
+            let sound = if own { None } else { sound_server(dir, &sockets) };
+            if sound.is_none() {
+                let _ = std::fs::remove_dir_all(&sockets);
+            }
             let asound = dir.join("asound.conf");
             let base = std::env::var_os("ALSA_CONFIG_DIR").map_or_else(|| PathBuf::from("/usr/share/alsa"), PathBuf::from).join("alsa.conf");
             let include = if base.is_file() { format!("<{}>\n", base.display()) } else { String::new() };
-            std::fs::write(&asound, format!("{include}pcm.!default {{ type null }}\n"))?;
-            if std::env::var_os("AIRSPLICE_TEST_SOUND").is_none_or(|v| v != "system") {
+            let device = if sound.is_some() { "pcm.!default { type pulse }\nctl.!default { type pulse }\n" } else { "pcm.!default { type null }\n" };
+            std::fs::write(&asound, format!("{include}{device}"))?;
+            if !own {
                 common.push(("ALSA_CONFIG_PATH".into(), asound.into()));
             }
+            let sound = sound.map(|(child, server)| {
+                common.push(("PULSE_SERVER".into(), server.into()));
+                (child, sockets)
+            });
             let runtime = dir.join("runtime");
             std::fs::create_dir_all(&runtime)?;
             common.push(("XDG_RUNTIME_DIR".into(), runtime.into()));
             common.push(("GPUI_X11_SCALE_FACTOR".into(), "1".into()));
-            match session_bus(dir) {
+            let bus = match session_bus(dir) {
                 Some((child, folder, address)) => {
                     common.push(("DBUS_SESSION_BUS_ADDRESS".into(), address.into()));
                     Some((child, folder))
                 }
                 None => None,
-            }
+            };
+            (bus, sound)
         };
         #[cfg(target_os = "macos")]
-        let bus = None;
-        let mut rig = Rig { tools: Vec::new(), bus };
+        let (bus, sound): (Helper, Helper) = (None, None);
+        // A computer's own sound keeps time, and so does a Mac's.
+        let sound_keeps_time = sound.is_some() || cfg!(target_os = "macos") || std::env::var_os("AIRSPLICE_TEST_SOUND").is_some_and(|v| v == "system");
+        let mut rig = Rig { tools: Vec::new(), bus, sound, sound_keeps_time, awake: awake() };
         #[cfg(target_os = "linux")]
         let mut next = 90;
         for Place { name, binary, monitor, id } in places {

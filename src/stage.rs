@@ -2,6 +2,7 @@
 //! in Lighting, then wait for everything expected to be there.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -9,7 +10,7 @@ use anyhow::Result;
 use crate::artnet::Dmx;
 use crate::omt::Watch;
 use crate::picture::{Picture, hex, near};
-use crate::show::{self, Expect, Press, Step};
+use crate::show::{self, Expect, PlayerLook, Press, Step};
 use crate::screen::{Key, Screen};
 
 /// How far a colour may be from the one expected. OMT's codec is lossy
@@ -21,6 +22,9 @@ const DARK: u8 = 24;
 const QUIET: f32 = 0.005;
 /// How far a fade's time on the wire may be from the cue's.
 const FADE_SLACK: f64 = 0.3;
+/// How much of a fade, in seconds of it, one packet may differ from the
+/// one before: more, and the fade is seen to jump.
+const STEP_SLACK: f64 = 0.25;
 
 /// Where along the way something expected is looked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +40,8 @@ pub enum Link {
 pub struct Stage {
     pub dmx: Dmx,
     pub player: Watch,
+    /// The second Player, where the rig has one (`festival --screens`).
+    pub player2: Option<Watch>,
     pub graphics: Watch,
     pub lighting: Screen,
     /// Press GO and BACK on Lighting's keyboard, not over OSC.
@@ -45,6 +51,10 @@ pub struct Stage {
     /// where there is no monitor to give it.
     pub display_player: Option<Screen>,
     pub display_graphics: Option<Screen>,
+    /// With a second Player: the Display showing it, and a second Display
+    /// showing the first.
+    pub display_player2: Option<Screen>,
+    pub display_player_b: Option<Screen>,
     /// The graphics canvas, which `expect.graphics` points are in.
     pub canvas: (u32, u32),
 }
@@ -67,6 +77,11 @@ fn rgb(text: &str) -> [u8; 3] {
 }
 
 impl Stage {
+    /// The OMT streams being watched, by the tool's name.
+    pub fn watches(&self) -> impl Iterator<Item = (&'static str, &Watch)> {
+        [("player", Some(&self.player)), ("player-2", self.player2.as_ref()), ("graphics", Some(&self.graphics))].into_iter().filter_map(|(n, w)| Some((n, w?)))
+    }
+
     /// What is not yet as `expect` says, `since` the key was pressed, and
     /// on which link.
     pub fn problems(&self, expect: &Expect, since: Instant) -> Vec<(Link, String)> {
@@ -79,41 +94,11 @@ impl Stage {
             }
         }
         if let Some(look) = &expect.player {
-            let sent = self.player.latest();
-            let shown = self.display_player.as_ref().map(|d| d.grab().ok());
-            let mut both: Vec<(Link, &str, Option<&Picture>)> = vec![(Link::Sent, "Player sends", sent.as_deref())];
-            if let Some(shown) = &shown {
-                both.push((Link::Shown, "Display shows for Player", shown.as_ref()));
-            }
-            for (link, who, picture) in both {
-                let Some(p) = picture else {
-                    out.push((link, format!("{who} no picture")));
-                    continue;
-                };
-                if let Some(c) = &look.color
-                    && let Err(e) = p.is_all(rgb(c), COLOR)
-                {
-                    out.push((link, format!("{who} {e}")));
-                }
-                if look.black
-                    && let Err(e) = p.is_all([0, 0, 0], DARK)
-                {
-                    out.push((link, format!("{who} {e}")));
-                }
-                if look.playing && p.is_all([0, 0, 0], DARK).is_ok() {
-                    out.push((link, format!("{who} black while a clip should be playing")));
-                }
-            }
-            if look.playing && self.player.colors_since(since.max(Instant::now() - Duration::from_secs(3))) < 2 {
-                out.push((Link::Sent, "Player's picture is not changing".into()));
-            }
-            if look.sound {
-                match self.player.loudness() {
-                    Some(l) if l >= QUIET => {}
-                    Some(_) => out.push((Link::Sent, "Player's sound is silence".into())),
-                    None => out.push((Link::Sent, "no sound from Player".into())),
-                }
-            }
+            let displays = [("Display shows for Player", self.display_player.as_ref()), ("Second Display shows for Player", self.display_player_b.as_ref())];
+            self.player_problems(&mut out, since, look, "Player", Some(&self.player), &displays);
+        }
+        if let Some(look) = &expect.player2 {
+            self.player_problems(&mut out, since, look, "Player 2", self.player2.as_ref(), &[("Display shows for Player 2", self.display_player2.as_ref())]);
         }
         if !expect.graphics.is_empty() {
             let sent = self.graphics.latest();
@@ -147,11 +132,57 @@ impl Stage {
         out
     }
 
+    /// What is not yet as `look` says of a Player, called `who`, in what it
+    /// sends (`watch`) and on each of the Displays showing it.
+    fn player_problems(&self, out: &mut Vec<(Link, String)>, since: Instant, look: &PlayerLook, who: &str, watch: Option<&Watch>, displays: &[(&str, Option<&Screen>)]) {
+        let Some(watch) = watch else {
+            out.push((Link::Sent, format!("the rig has no {who}")));
+            return;
+        };
+        let sent = watch.latest();
+        let sends = format!("{who} sends");
+        let mut both: Vec<(Link, &str, Option<Arc<Picture>>)> = vec![(Link::Sent, &sends, sent)];
+        for (what, display) in displays {
+            if let Some(display) = display {
+                both.push((Link::Shown, what, display.grab().ok().map(Arc::new)));
+            }
+        }
+        for (link, who, picture) in both {
+            let Some(p) = picture else {
+                out.push((link, format!("{who} no picture")));
+                continue;
+            };
+            if let Some(c) = &look.color
+                && let Err(e) = p.is_all(rgb(c), COLOR)
+            {
+                out.push((link, format!("{who} {e}")));
+            }
+            if look.black
+                && let Err(e) = p.is_all([0, 0, 0], DARK)
+            {
+                out.push((link, format!("{who} {e}")));
+            }
+            if look.playing && p.is_all([0, 0, 0], DARK).is_ok() {
+                out.push((link, format!("{who} black while a clip should be playing")));
+            }
+        }
+        if look.playing && watch.colors_since(since.max(Instant::now() - Duration::from_secs(3))) < 2 {
+            out.push((Link::Sent, format!("{who}'s picture is not changing")));
+        }
+        if look.sound {
+            match watch.loudness() {
+                Some(l) if l >= QUIET => {}
+                Some(_) => out.push((Link::Sent, format!("{who}'s sound is silence"))),
+                None => out.push((Link::Sent, format!("no sound from {who}"))),
+            }
+        }
+    }
+
     /// Wait up to `patience` from `since` for `expect`; how it went.
     pub fn wait(&self, expect: &Expect, since: Instant, patience: Duration) -> Outcome {
         // The links the step looks at.
-        let sent = expect.player.is_some() || !expect.graphics.is_empty();
-        let shown = expect.player.is_some() && self.display_player.is_some() || !expect.graphics.is_empty() && self.display_graphics.is_some();
+        let sent = expect.player.is_some() || expect.player2.is_some() || !expect.graphics.is_empty();
+        let shown = expect.player.is_some() && self.display_player.is_some() || expect.player2.is_some() && self.display_player2.is_some() || !expect.graphics.is_empty() && self.display_graphics.is_some();
         let asked = [!expect.dmx.is_empty(), sent, shown];
         let mut reached = [None; 3];
         loop {
@@ -179,7 +210,7 @@ impl Stage {
             if i > 0 {
                 std::thread::sleep(Duration::from_secs_f64(step.every.max(0.0)));
             }
-            self.press(step.press)?;
+            self.press(step.press, step.cue)?;
         }
         let pressed = Instant::now();
         let mut outcome = self.wait(expect, pressed, Duration::from_secs_f64(step.within.max(0.1)));
@@ -194,7 +225,8 @@ impl Stage {
             }
             match self.dmx.timed() {
                 Some(t) if !t.steady => outcome.problems.push(format!("the fade on DMX {} stepped backwards", f.slot)),
-                Some(t) if (t.seconds - f.seconds).abs() > FADE_SLACK => outcome.problems.push(format!("the fade on DMX {} took {:.2} s on the wire, not {} s", f.slot, t.seconds, f.seconds)),
+                Some(t) if (t.seconds - f.seconds).abs() > FADE_SLACK => outcome.problems.push(format!("the fade on DMX {} took {:.2} s on the wire, not {} s (its biggest step was {:.2} s of the fade)", f.slot, t.seconds, f.seconds, t.jump * f.seconds)),
+                Some(t) if t.jump * f.seconds > STEP_SLACK => outcome.problems.push(format!("the fade on DMX {} jumped: one step was {:.2} s of its {} s", f.slot, t.jump * f.seconds, f.seconds)),
                 Some(_) => {}
                 None => outcome.problems.push(format!("the fade on DMX {} was not seen to start and finish", f.slot)),
             }
@@ -202,28 +234,62 @@ impl Stage {
         Ok(outcome)
     }
 
-    /// GO or BACK in Lighting: over OSC, as show software would, or on
-    /// its keyboard, as an operator would.
-    pub fn press(&self, press: Press) -> Result<()> {
+    /// GO or BACK in Lighting: over OSC, as show software would (to
+    /// `cue`, if the step names one), or on its keyboard, as an operator
+    /// would. Save is pressed in every tool.
+    pub fn press(&self, press: Press, cue: Option<u32>) -> Result<()> {
+        if press == Press::Save {
+            return self.save_everywhere();
+        }
         if self.keys {
             self.lighting.focus()?;
             return self.lighting.press(match press {
-                Press::Go => &[Key::Space],
                 Press::Back => &[Key::Shift, Key::Space],
+                _ => &[Key::Space],
             });
         }
-        let address = match press {
-            Press::Go => "/airsplice/lighting/go",
-            Press::Back => "/airsplice/lighting/back",
+        let address = match (press, cue) {
+            (Press::Back, _) => "/airsplice/lighting/back".to_string(),
+            (_, Some(n)) => format!("/airsplice/lighting/go/{n}"),
+            (_, None) => "/airsplice/lighting/go".to_string(),
         };
-        std::net::UdpSocket::bind("127.0.0.1:0")?.send_to(&crate::pressure::osc(address, 1.0), ("127.0.0.1", crate::rig::LIGHTING_OSC))?;
+        std::net::UdpSocket::bind("127.0.0.1:0")?.send_to(&crate::pressure::osc(&address, 1.0), ("127.0.0.1", crate::rig::LIGHTING_OSC))?;
         Ok(())
     }
 
-    /// Press Save in Lighting, Graphics and both Displays, one straight
+    /// Watch the stage stay as `expect` says for `length`, calling
+    /// `tick` about once a second (false from it stops the watch). What
+    /// went wrong, if anything stayed wrong for longer than a film's
+    /// loop point or one late picture would explain.
+    pub fn hold(&self, expect: &Expect, length: Duration, mut tick: impl FnMut() -> bool) -> Vec<String> {
+        /// How long something has to stay wrong to count.
+        const LASTING: Duration = Duration::from_secs(6);
+        let began = Instant::now();
+        let mut wrong: Option<Instant> = None;
+        let mut found = Vec::new();
+        while began.elapsed() < length {
+            std::thread::sleep((length - began.elapsed()).min(Duration::from_secs(1)));
+            if !tick() {
+                break;
+            }
+            if !found.is_empty() {
+                continue;
+            }
+            let problems = self.problems(expect, began);
+            if problems.is_empty() {
+                wrong = None;
+            } else if wrong.get_or_insert_with(Instant::now).elapsed() >= LASTING {
+                let at = crate::report::clock((began.elapsed() - LASTING).as_secs_f64());
+                found = problems.into_iter().map(|(_, p)| format!("{at} into the hold: {p}")).collect();
+            }
+        }
+        found
+    }
+
+    /// Press Save in Lighting, Graphics and every Display, one straight
     /// after another, as four operators finishing at once would.
     pub fn save_everywhere(&self) -> Result<()> {
-        for screen in [Some(&self.lighting), Some(&self.graphics_screen), self.display_player.as_ref(), self.display_graphics.as_ref()].into_iter().flatten() {
+        for screen in [Some(&self.lighting), Some(&self.graphics_screen), self.display_player.as_ref(), self.display_graphics.as_ref(), self.display_player2.as_ref(), self.display_player_b.as_ref()].into_iter().flatten() {
             // A Display's controls are behind its full-screen output.
             screen.focus_main()?;
             screen.press(&[Key::Secondary, Key::S])?;
@@ -233,13 +299,13 @@ impl Stage {
 
     /// Keep what every probe sees now, as PNGs named `<prefix>-...`.
     pub fn save_pictures(&self, dir: &Path, prefix: &str) {
-        let screens = [("lighting", Some(&self.lighting)), ("graphics", Some(&self.graphics_screen)), ("display-player", self.display_player.as_ref()), ("display-graphics", self.display_graphics.as_ref())];
+        let screens = [("lighting", Some(&self.lighting)), ("graphics", Some(&self.graphics_screen)), ("display-player", self.display_player.as_ref()), ("display-graphics", self.display_graphics.as_ref()), ("display-player-2", self.display_player2.as_ref()), ("display-player-b", self.display_player_b.as_ref())];
         for (name, screen) in screens {
             if let Some(Ok(p)) = screen.map(Screen::grab) {
                 let _ = p.save_png(&dir.join(format!("{prefix}-{name}-screen.png")));
             }
         }
-        for (name, watch) in [("player", &self.player), ("graphics", &self.graphics)] {
+        for (name, watch) in self.watches() {
             if let Some(p) = watch.latest() {
                 let _ = p.save_png(&dir.join(format!("{prefix}-{name}-omt.png")));
             }
