@@ -11,12 +11,12 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 [[package]]
 name = "airsplice-dmx"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 
 [[package]]
 name = "airsplice-file"
-version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+version = "0.3.0"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "airsplice-memory",
  "serde",
@@ -27,7 +27,7 @@ dependencies = [
 [[package]]
 name = "airsplice-fixture"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "miniz_oxide 0.8.9",
  "roxmltree",
@@ -38,12 +38,12 @@ dependencies = [
 [[package]]
 name = "airsplice-memory"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 
 [[package]]
 name = "airsplice-omt"
-version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+version = "0.3.0"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "anyhow",
  "libc",
