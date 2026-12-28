@@ -686,6 +686,9 @@ options for level:
                 dir.join("show").join(original.file_name().unwrap_or_default())
             }
         };
+        // Before anything reads it: Lighting takes where its DMX goes
+        // from the show.
+        let dmx_here = rig::dmx_stays_here() && rig::keep_dmx_here(&show_path)?;
         let show = Show::load(&show_path)?;
         // SAFETY: the handler only stores to an atomic.
         unsafe {
@@ -747,7 +750,10 @@ options for level:
             record.conditions.push("No sound server to run (`pulseaudio`): the tools' silent sound device takes sound as fast as it is given, so Player's clock runs away with a film and nothing here says how well it keeps its pace".into());
         }
         let feed = show_path.with_file_name("scores.csv");
-        let plan = Plan { flood: o.flood, viewers: o.viewers, feed: (o.mode == Mode::Stress && feed.is_file()).then_some(feed), player_osc: 8000, graphics_osc: 8100, lighting_osc: rig::LIGHTING_OSC, artnet: airsplice_dmx::ARTNET_PORT, seed: o.seed };
+        let plan = Plan { flood: o.flood, viewers: o.viewers, feed: (o.mode == Mode::Stress && feed.is_file()).then_some(feed), player_osc: 8000, graphics_osc: 8100, lighting_osc: rig::LIGHTING_OSC, artnet: airsplice_dmx::ARTNET_PORT, artnet_to: if dmx_here { rig::DMX_HERE.parse()? } else { std::net::Ipv4Addr::BROADCAST }, seed: o.seed };
+        if dmx_here {
+            record.conditions.push(format!("The lights' Art-Net is kept on this computer (sent to {}), not broadcast to its networks", rig::DMX_HERE));
+        }
         let pressure = Pressure::start(&plan, &names, discovery.clone());
         if o.mode == Mode::Stress && o.show.is_none() {
             let dimmers = 412 + 512 * (o.universes as u32 - 1);

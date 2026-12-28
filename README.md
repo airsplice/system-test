@@ -132,8 +132,16 @@ computer has, to try the tools as they start on a machine without one.
 
 UDP port 6454 (Art-Net), UDP 8100 (Graphics' OSC) and TCP 6400 and up (OMT)
 must be free, so stop any Airsplice tools already running on the computer.
-Lighting broadcasts its DMX, so other Art-Net devices on the network will
-see the test's levels in universe 0: do not run it on a show network.
+On Linux the test's Art-Net stays on the computer: Lighting is told to
+send it to `127.255.255.255`, which reaches every listener there and no
+network, and the stress test's stray Art-Net goes the same way. Broadcast
+as a desk sends it, the stress test puts hundreds of packets a second on
+every network the computer is on, and over Wi-Fi that is enough to take
+the network down. `AIRSPLICE_TEST_DMX=network` broadcasts it instead, to
+test that path: then other Art-Net devices on the network see the test's
+levels, so not on a show network, and not over Wi-Fi. A Mac has no such
+address and always broadcasts, and sACN (`festival --sacn`) is multicast
+to the network on both.
 
 ## Levels
 
