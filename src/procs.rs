@@ -43,11 +43,14 @@ pub fn usage(pid: u32) -> Option<Usage> {
 }
 
 /// Whether process `pid` draws with Mesa's software Vulkan driver, as the
-/// tools do on a computer with no GPU: the driver's library is among the
-/// files it has mapped.
+/// tools do on a computer with no GPU: it has the driver's own threads,
+/// which are named `llvmpipe-0` and up. The driver's library says
+/// nothing, since every installed driver is loaded to be asked what it
+/// has.
 #[cfg(target_os = "linux")]
 pub fn draws_in_software(pid: u32) -> bool {
-    std::fs::read_to_string(Path::new("/proc").join(pid.to_string()).join("maps")).is_ok_and(|maps| maps.contains("libvulkan_lvp"))
+    let Ok(tasks) = std::fs::read_dir(Path::new("/proc").join(pid.to_string()).join("task")) else { return false };
+    tasks.flatten().any(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|name| name.starts_with("llvmpipe")))
 }
 
 /// Only Linux has the software driver.

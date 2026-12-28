@@ -24,7 +24,12 @@ usage: system-test remote <host> [--env NAME=value]... <command> [options]
   --env NAME=value set for the rig there, as AIRSPLICE_TEST_DISPLAY=main
                    to use its own screen; may be repeated
   <command>        run, soak, stress, day, festival or level, with their
-                   options, other than --out, --binaries and --show
+                   options, other than --out, --binaries and --show; or
+                   setup-pi, once, to make a Raspberry Pi with its
+                   desktop ready (see the README, On another computer)
+
+What a line of ~/airsplice-system-test/env there sets (NAME=value, no
+spaces) is set for every run, before any --env. setup-pi writes it.
 
 The run is kept there in ~/airsplice-system-test/runs and brought back to
 runs/<date and time>-<host> here.
@@ -60,8 +65,8 @@ fn plan(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
         rest = more;
     }
     match rest.first().map(String::as_str) {
-        Some("run" | "soak" | "stress" | "day" | "festival" | "level") => {}
-        Some(other) => bail!("{other} cannot be run on another computer: only run, soak, stress, day, festival and level can"),
+        Some("run" | "soak" | "stress" | "day" | "festival" | "level" | "setup-pi") => {}
+        Some(other) => bail!("{other} cannot be run on another computer: only run, soak, stress, day, festival and level can, and setup-pi"),
         None => bail!("nothing to run there\n\n{USAGE}"),
     }
     if let Some(local) = rest.iter().find(|a| matches!(a.as_str(), "--out" | "--binaries" | "--show")) {
@@ -97,6 +102,8 @@ pub fn main(args: &[String], stamp: &str) -> Result<bool> {
     let Some((host, rest)) = args.split_first() else { bail!("{USAGE}") };
     let (env, command) = plan(rest)?;
 
+    let setup = command[0] == "setup-pi";
+
     // The same system and processor, or the binaries built here are no
     // use there.
     let ours = Command::new("uname").arg("-sm").output().context("running uname")?;
@@ -116,8 +123,16 @@ pub fn main(args: &[String], stamp: &str) -> Result<bool> {
     if missing.contains(&"rsync") {
         bail!("{host} has no rsync");
     }
-    if !missing.is_empty() {
+    // After `setup-pi` the folder there says what the rig uses instead.
+    if !missing.is_empty() && !setup && asked(host, &format!("test -f {THERE}/env && echo yes; true"))?.trim() != "yes" {
         eprintln!("{host} has no {}: see the README for what the rig does without", missing.join(", "));
+    }
+
+    if setup {
+        asked(host, &format!("mkdir -p {THERE}"))?;
+        let helpers = rig::home().join("helpers");
+        copy("the helpers", &[helpers.as_os_str()], &format!("{host}:{THERE}/"), &["-z", "--delete"])?;
+        return Ok(ssh(host).arg(format!("sh {THERE}/helpers/pi-setup.sh")).stdin(Stdio::null()).status().context("running ssh")?.success());
     }
 
     rig::build()?;
@@ -134,10 +149,13 @@ pub fn main(args: &[String], stamp: &str) -> Result<bool> {
     let show = rig::home().join("show");
     from = vec![show.as_os_str()];
     copy("the show", &from, &format!("{host}:{THERE}/"), &["-z", "--delete"])?;
+    let helpers = rig::home().join("helpers");
+    from = vec![helpers.as_os_str()];
+    copy("the helpers", &from, &format!("{host}:{THERE}/"), &["-z", "--delete"])?;
 
     let name = format!("{stamp}-{}", label(host));
     // Through `env`: a quoted word is not an assignment to the shell.
-    let mut line = format!("cd {THERE} && exec env AIRSPLICE_TEST_HOME=\"$PWD\"");
+    let mut line = format!("cd {THERE} && exec env AIRSPLICE_TEST_HOME=\"$PWD\" $(cat env 2>/dev/null)");
     for e in &env {
         line.push(' ');
         line.push_str(&quoted(e));
@@ -178,6 +196,7 @@ mod tests {
         let (env, command) = plan(&words("--env AIRSPLICE_TEST_DISPLAY=main --env A=b level short --light")).unwrap();
         assert_eq!(env, ["AIRSPLICE_TEST_DISPLAY=main", "A=b"]);
         assert_eq!(command, ["level", "short", "--light"]);
+        assert_eq!(plan(&words("setup-pi")).unwrap().1, ["setup-pi"]);
         assert!(plan(&words("check")).is_err());
         assert!(plan(&words("build")).is_err());
         assert!(plan(&[]).is_err());
