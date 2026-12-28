@@ -689,7 +689,7 @@ options for level:
         let here = rig::home();
         let dir = o.out.clone().unwrap_or_else(|| here.join("runs").join(stamp()));
         std::fs::create_dir_all(&dir)?;
-        let dir = dir.canonicalize()?;
+        let dir = rig::canonical(&dir)?;
         eprintln!("keeping the run in {}", dir.display());
         // The tools get a copy of the show to open and save to.
         let show_path = match (&o.show, o.mode) {
@@ -700,7 +700,7 @@ options for level:
             }
             (None, Mode::Day) => day::write(day::Plan { hours: o.hours, universes: o.universes, size: o.size }, &here.join("show/media"), &dir.join("show"))?,
             (given, _) => {
-                let original = given.clone().unwrap_or_else(|| here.join("show/show.airsplice")).canonicalize().context("the show")?;
+                let original = rig::canonical(&given.clone().unwrap_or_else(|| here.join("show/show.airsplice"))).context("the show")?;
                 copy_folder(original.parent().unwrap_or(Path::new(".")), &dir.join("show"))?;
                 dir.join("show").join(original.file_name().unwrap_or_default())
             }

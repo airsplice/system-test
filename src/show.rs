@@ -199,7 +199,7 @@ fn json(v: &Value) -> serde_json::Value {
 
 impl Show {
     pub fn load(path: &Path) -> Result<Show> {
-        let path = path.canonicalize().with_context(|| format!("no show at {}", path.display()))?;
+        let path = crate::rig::canonical(path).with_context(|| format!("no show at {}", path.display()))?;
         // The tools' own reader first: a file they would refuse is no test.
         let doc = airsplice_file::Document::read(&path).with_context(|| format!("{} is not a show the tools can open", path.display()))?;
         let folder = path.parent().unwrap_or(Path::new("."));

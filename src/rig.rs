@@ -93,6 +93,18 @@ pub fn keep_dmx_here(path: &Path) -> Result<bool> {
     }
 }
 
+/// A path as its file system gives it, without the `\\?\` Windows puts
+/// in front: a path with it takes no forward slashes and no `..`, and
+/// the tools join both onto the paths they are given.
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|rest| !rest.starts_with("UNC")) {
+        return Ok(PathBuf::from(rest));
+    }
+    Ok(path)
+}
+
 /// The folder holding this repository and the tools' repositories.
 pub fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
@@ -693,14 +705,10 @@ impl Rig {
                 // Windows says where a user's settings folder is without
                 // looking at the environment, so the tools are told where
                 // to keep theirs (airsplice-file's `config_dir`). The
-                // folders are moved in the environment as well, for
-                // whatever else looks there.
-                let local = home.join("AppData").join("Local");
-                std::fs::create_dir_all(&local)?;
+                // user's folders are left where they are: with
+                // LOCALAPPDATA moved, DirectWrite finds no fonts and the
+                // tools stop as they start.
                 env.push(("AIRSPLICE_CONFIG_DIR".into(), config.clone().into()));
-                env.push(("USERPROFILE".into(), home.clone().into()));
-                env.push(("APPDATA".into(), config.clone().into()));
-                env.push(("LOCALAPPDATA".into(), local.into()));
                 (None, String::new())
             };
             let command = Launch { binary: binaries.join(file(binary)), dir: dir.to_path_buf(), env };
