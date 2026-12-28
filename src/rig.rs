@@ -705,9 +705,8 @@ impl Rig {
                 // Windows says where a user's settings folder is without
                 // looking at the environment, so the tools are told where
                 // to keep theirs (airsplice-file's `config_dir`). The
-                // user's folders are left where they are: with
-                // LOCALAPPDATA moved, DirectWrite finds no fonts and the
-                // tools stop as they start.
+                // user's own folders are left where they are, since
+                // Windows itself keeps things in them (fonts, caches).
                 env.push(("AIRSPLICE_CONFIG_DIR".into(), config.clone().into()));
                 (None, String::new())
             };
