@@ -67,6 +67,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "socket2",
+ "windows-sys",
  "x11rb",
 ]
 

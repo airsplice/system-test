@@ -373,6 +373,54 @@ Unknowns, most likely first:
 4. Processor time on Apple's processors, which is counted in the
    clock's ticks and converted.
 
+## On Windows
+
+The Windows part of the rig was written from Microsoft's documentation
+and type-checked from Linux. It has not been run: nothing in it is known
+to work until someone runs it on Windows. `check`'s lints and tests are
+the only part known to run there.
+
+```sh
+cargo run --release -- build
+cargo run --release -- run
+```
+
+It needs what the tools need to build, and nothing else: no X server,
+sound server or session bus is started, and `remote` is not available.
+Stop any Airsplice tools already running first.
+
+| Difference from Linux | Why |
+|---|---|
+| The tools open on your desktop, and sound plays | there is no spare screen to give each one |
+| A tool's window is brought to the front for each key the test presses in it (Save, and GO and BACK with `--keys`), so leave the keyboard and mouse alone for the length of a run | Windows types only into the window in front |
+| A Display is started only for a monitor beyond the main one, as on a Mac: the second shows Player, the third Graphics, and with `festival --screens` the fourth and fifth | a Display fills a whole monitor |
+| With one monitor, what the Displays show is not checked; `AIRSPLICE_TEST_DISPLAY=main` gives it to Player's Display for the length of the run | as above |
+| Save is Control+S | the tools' own shortcut there |
+| Open files are the process's handles: files, and sockets, threads, events and registry keys with them | it is the count Windows keeps |
+| A tool is frozen by suspending its process, and asked to stop by closing its windows | Windows has no signals |
+| Each tool is told where to keep its settings with `AIRSPLICE_CONFIG_DIR` | Windows says where the settings folder is without looking at the environment, so moving `HOME` does nothing there |
+| The test's Art-Net is broadcast, as on a Mac | there is no address that stays on the computer |
+| The computer and its screens are kept awake for the length of a run | a screen saver would be what is read off every monitor |
+
+Unknowns, most likely first:
+
+1. Whether Windows lets the test bring a tool's window to the front. It
+   allows that only to some programs at some times; the test presses Alt
+   and tries again when it is refused, and fails the key press if that
+   does not help.
+2. The test's Art-Net listener sharing port 6454 with Player, and
+   broadcasts sent from this computer reaching both.
+3. Which of a tool's windows is its main one: the first that has no
+   owner and does not fill a monitor is taken.
+4. A monitor's id, which must be the one GPUI gives it for a Display to
+   find its monitor: worked out here by the same rule from its device
+   name (`\\.\DISPLAY2`).
+5. What is read off a monitor when it shows HDR, or when a Display's
+   output is given the monitor directly and is not drawn by the desktop.
+6. Whether closing a tool's windows makes it save and leave within the
+   three seconds it is given, and whether the tools, sharing the
+   console, outlive Ctrl+C long enough to be stopped in order.
+
 ## On another computer
 
 `remote` runs the rig on another computer from this one, over SSH:
@@ -499,13 +547,14 @@ them share this folder.
 | `screen` | the keys, and whichever of the next two fits the computer |
 | `x11` | Linux: presses keys with XTEST and reads a screen |
 | `mac` | macOS: posts keys to a process, reads a monitor with `screencapture`, counts a tool's windows |
+| `win` | Windows: brings a tool's window to the front and types into it, reads a monitor with GDI, counts a tool's windows, freezes a process |
 | `heavy` | makes the heavy show |
 | `day` | makes the show day |
 | `pressure` | the stray packets, the crowd of receivers and the changing data file |
 | `artnet` | hears Art-Net |
 | `omt` | watches a sender with the tools' own receiver |
 | `stage` | one step: the key press, and what is not yet as expected |
-| `procs` | a tool's memory, processor time, threads and open files: from `/proc`, or on a Mac from the system's process information |
+| `procs` | a tool's memory, processor time, threads and open files: from `/proc`, on a Mac from the system's process information, on Windows from the process itself |
 | `report` | the samples, the steps, the verdict and the report |
 
 On an X server with no window manager a tool's window draws nothing until
@@ -545,7 +594,7 @@ for one system.
 |---|---|---|
 | Linux | yes | yes |
 | macOS | yes | yes; `smoke` has passed there (see "On a Mac") |
-| Windows | yes | not yet: the rig has no Windows part. `check` says so and carries on |
+| Windows | yes | written, and type-checked from Linux, but not yet run there (see "On Windows") |
 | Raspberry Pi 5 | yes, run on the Pi itself | yes, from another computer with `remote` (see "On another computer"); a level made for its screen and decoder is still to come |
 
 To set a computer up: install Rust with `rustup`, clone the five
@@ -578,7 +627,8 @@ tools' repositories.
 
 ## Not yet
 
-- Windows.
+- A run on Windows: the rig is written for it and has not been run there
+  (see "On Windows").
 - MIDI Show Control, Syphon and Spout between the tools.
 - Pulling a network cable: everything here is on one computer.
 - Sending a Display to another source part way through the show: Display

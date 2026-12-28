@@ -138,8 +138,9 @@ impl Dmx {
         // macOS and the BSDs need this too, from every socket on the
         // port, as Player sets it: without it the test hears nothing
         // there. Not on Linux, where it would deal packets out between
-        // the sockets and not copy them.
-        #[cfg(not(target_os = "linux"))]
+        // the sockets and not copy them. Windows has no such option:
+        // there the one above is enough to share the port.
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         socket.set_reuse_port(true)?;
         socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
         Ok(socket.into())

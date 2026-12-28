@@ -1,5 +1,6 @@
 //! What a running tool is using: from `/proc` on Linux, from the
-//! system's process information on a Mac (type-checked, never run).
+//! system's process information on a Mac (type-checked, never run),
+//! from the process itself on Windows (type-checked, never run).
 
 #[cfg(target_os = "linux")]
 use std::path::Path;
@@ -99,6 +100,68 @@ pub fn usage(pid: u32) -> Option<Usage> {
         let mut list = vec![0u8; room as usize];
         let files = if room > 0 { libc::proc_pidinfo(pid as libc::c_int, LIST_FILES, 0, list.as_mut_ptr().cast(), room).max(0) / ONE_FILE } else { 0 };
         Some(Usage { memory: info.pti_resident_size as f64 / (1024.0 * 1024.0), cpu_seconds: nanos / 1e9, threads: info.pti_threadnum as u64, open_files: files as u64 })
+    }
+}
+
+/// What process `pid` is using; none once it has gone. Memory is its
+/// working set, and open files are its handles: files, and with them
+/// the sockets, threads, events and registry keys it holds.
+#[cfg(target_os = "windows")]
+pub fn usage(pid: u32) -> Option<Usage> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next};
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessHandleCount, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    /// A FILETIME in seconds: it counts tenths of a microsecond.
+    fn seconds(t: FILETIME) -> f64 {
+        (((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64) as f64 / 1e7
+    }
+    // SAFETY: each call is given a structure of the size it is told, and
+    // both handles opened here are closed here.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let read = (|| {
+            // A process that has ended can still be opened for as long
+            // as anyone holds a handle to it, as the rig does to a tool.
+            let mut code = 0u32;
+            if GetExitCodeProcess(process, &mut code) == 0 || code != STILL_ACTIVE as u32 {
+                return None;
+            }
+            let mut memory: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            memory.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            if K32GetProcessMemoryInfo(process, &mut memory, memory.cb) == 0 {
+                return None;
+            }
+            let none = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+            let (mut made, mut ended, mut kernel, mut user) = (none, none, none, none);
+            if GetProcessTimes(process, &mut made, &mut ended, &mut kernel, &mut user) == 0 {
+                return None;
+            }
+            let mut handles = 0u32;
+            GetProcessHandleCount(process, &mut handles);
+            Some(Usage { memory: memory.WorkingSetSize as f64 / (1024.0 * 1024.0), cpu_seconds: seconds(kernel) + seconds(user), threads: 0, open_files: handles as u64 })
+        })();
+        CloseHandle(process);
+        let mut u = read?;
+        // The snapshot lists every thread on the computer, whatever
+        // process is named: those of this one are counted out of it.
+        let threads = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if threads != INVALID_HANDLE_VALUE {
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            let mut more = Thread32First(threads, &mut entry) != 0;
+            while more {
+                if entry.th32OwnerProcessID == pid {
+                    u.threads += 1;
+                }
+                more = Thread32Next(threads, &mut entry) != 0;
+            }
+            CloseHandle(threads);
+        }
+        Some(u)
     }
 }
 

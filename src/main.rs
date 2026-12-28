@@ -10,47 +10,50 @@
 //! act of fast cue stacks, and long films in every codec. `level`
 //! runs several of these in a row, from a smoke test to the full day.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod artnet;
 mod check;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod day;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod heavy;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod festival;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod omt;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod picture;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod pressure;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod procs;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod report;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod remote;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod rig;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod screen;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod show;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod stage;
+// Also built for tests anywhere, for the parts that need no Windows.
+#[cfg(any(target_os = "windows", test))]
+mod win;
 #[cfg(target_os = "linux")]
 mod x11;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn main() {
     // Each tool's lints and tests can be asked of any computer; running
     // the tools together cannot yet.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) != Some("check") {
-        eprintln!("Only `check` runs here for now: the rig that runs the tools together works on Linux and macOS.\n\n{}", check::USAGE);
+        eprintln!("Only `check` runs here for now: the rig that runs the tools together works on Linux, macOS and Windows.\n\n{}", check::USAGE);
         std::process::exit(2);
     }
     std::process::exit(match check::main(&args[1..]) {
@@ -63,7 +66,7 @@ fn main() {
     });
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() {
     std::process::exit(match app::main() {
         Ok(true) => 0,
@@ -75,7 +78,7 @@ fn main() {
     });
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod app {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -187,6 +190,7 @@ options for level:
 
     static STOP: AtomicBool = AtomicBool::new(false);
 
+    #[cfg(unix)]
     extern "C" fn on_signal(_: libc::c_int) {
         STOP.store(true, Ordering::Relaxed);
     }
@@ -377,7 +381,10 @@ options for level:
             Some("festival") => run(&options(Mode::Festival, &args[1..])?),
             Some("level") => level(&args[1..]),
             Some("check") => crate::check::main(&args[1..]),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Some("remote") => crate::remote::main(&args[1..], &stamp()),
+            #[cfg(target_os = "windows")]
+            Some("remote") => bail!("`remote` is not available on Windows: it runs ssh and rsync and copies the tools to a computer of the same kind. Run the test on this computer, or `remote` from Linux or a Mac"),
             Some("allow-keys") => allow_keys(),
             _ => {
                 eprint!("{USAGE}");
@@ -444,10 +451,14 @@ options for level:
         // SAFETY: the handler only stores to an atomic. The part running
         // hears the same signal, stops and writes its report; this then
         // stops after it.
+        #[cfg(unix)]
         unsafe {
             libc::signal(libc::SIGINT, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
             libc::signal(libc::SIGTERM, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
         }
+        // Ctrl+C reaches every program in the console on Windows too.
+        #[cfg(target_os = "windows")]
+        crate::win::stop_on_ctrl_c(&STOP);
         let mut summary = format!("# Airsplice system test, level {name}\n\n| Part | Command | Result | Took | Report |\n|---|---|---|---|---|\n");
         let (mut all, mut why) = (true, String::new());
         for (i, (part, command)) in parts.iter().enumerate() {
@@ -699,10 +710,14 @@ options for level:
         let dmx_here = rig::dmx_stays_here() && rig::keep_dmx_here(&show_path)?;
         let show = Show::load(&show_path)?;
         // SAFETY: the handler only stores to an atomic.
+        #[cfg(unix)]
         unsafe {
             libc::signal(libc::SIGINT, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
             libc::signal(libc::SIGTERM, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
         }
+        // Ctrl+C reaches every program in the console on Windows too.
+        #[cfg(target_os = "windows")]
+        crate::win::stop_on_ctrl_c(&STOP);
 
         // Listening before Lighting starts, so its first packet is heard.
         let sacn = show.section("lighting")["output"]["protocol"] == "sacn";
@@ -748,7 +763,7 @@ options for level:
             s.focus()?;
         }
         if stage.display_player.is_none() {
-            eprintln!("no monitor to give a Display: what the Displays show is not checked (see the README, On a Mac)");
+            eprintln!("no monitor to give a Display: what the Displays show is not checked (see the README, {})", if cfg!(target_os = "windows") { "On Windows" } else { "On a Mac" });
         }
         // Let the windows draw and the Displays find their sources.
         std::thread::sleep(Duration::from_secs(3));
@@ -819,6 +834,8 @@ options for level:
         #[cfg(target_os = "macos")]
         let may_press = crate::mac::may_press_keys();
         #[cfg(target_os = "linux")]
+        let may_press = true;
+        #[cfg(target_os = "windows")]
         let may_press = true;
         if !may_press {
             if o.keys {
