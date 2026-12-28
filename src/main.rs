@@ -492,6 +492,9 @@ options for level:
             {
                 record.sample(t, tool.name, "processor_percent", 100.0 * (u.cpu_seconds - before) / (now - then).as_secs_f64().max(1e-3));
             }
+            if !record.software.contains(tool.name) && procs::draws_in_software(tool.pid()) {
+                record.software.insert(tool.name.to_string());
+            }
             record.sample(t, tool.name, "memory_mib", u.memory);
             record.sample(t, tool.name, "threads", u.threads as f64);
             record.sample(t, tool.name, "open_files", u.open_files as f64);

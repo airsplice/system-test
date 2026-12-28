@@ -13,6 +13,13 @@ use anyhow::Result;
 /// growing: the larger of the two.
 const MEMORY_SLACK: f64 = 32.0;
 const MEMORY_SLACK_PART: f64 = 0.15;
+/// More memory a tool may end with when it draws with Mesa's software
+/// Vulkan driver. The driver sets aside about 1,900 blocks of 32 KiB when
+/// the tool starts and first writes to them minutes later, at no fixed
+/// time and again after the tool is restarted: one step of 30 to 45 MiB
+/// that no warm-up can be sure to cover. The blocks are there from the
+/// start, so it cannot go further.
+const SOFTWARE_DRAWING_STEP: f64 = 48.0;
 const THREAD_SLACK: f64 = 8.0;
 const FILE_SLACK: f64 = 16.0;
 /// Lighting sends DMX 40 times a second; receivers give up on a source
@@ -61,6 +68,9 @@ pub struct Record {
     /// when that is later than the usual warm-up: a show day has been
     /// through one whole session, so every kind of clip has played once.
     pub warm: f64,
+    /// The tools found drawing in software, which may end with
+    /// [`SOFTWARE_DRAWING_STEP`] more memory than the others.
+    pub software: std::collections::BTreeSet<String>,
     /// When the run began by the calendar's clock, worked out the first
     /// time it is asked, and how long the computer has been found asleep
     /// since (see [`Record::awake`]).
@@ -110,7 +120,7 @@ impl Record {
         writeln!(metrics, "seconds,subject,measure,value")?;
         let mut step_log = std::io::BufWriter::new(std::fs::File::create(dir.join("steps.csv"))?);
         writeln!(step_log, "pass,step,seconds,passed,problems")?;
-        Ok(Record { series: BTreeMap::new(), steps: Vec::new(), injected: Vec::new(), conditions: Vec::new(), faults: Vec::new(), warm: 0.0, began: None, slept: 0.0, metrics, step_log })
+        Ok(Record { series: BTreeMap::new(), steps: Vec::new(), injected: Vec::new(), conditions: Vec::new(), faults: Vec::new(), warm: 0.0, software: Default::default(), began: None, slept: 0.0, metrics, step_log })
     }
 
     /// Notice the computer having slept: call it with the run's own time
@@ -165,7 +175,7 @@ impl Record {
                 "memory_mib" | "threads" | "open_files" => {
                     let Some((first, last)) = drift(series, self.warm) else { continue };
                     let (slack, what, unit) = match *measure {
-                        "memory_mib" => (MEMORY_SLACK.max(first * MEMORY_SLACK_PART), "memory", " MiB"),
+                        "memory_mib" => (MEMORY_SLACK.max(first * MEMORY_SLACK_PART) + if self.software.contains(subject) { SOFTWARE_DRAWING_STEP } else { 0.0 }, "memory", " MiB"),
                         "threads" => (THREAD_SLACK, "threads", ""),
                         _ => (FILE_SLACK, "open files", ""),
                     };
@@ -290,6 +300,10 @@ impl Record {
             );
         }
 
+        if !self.software.is_empty() {
+            let _ = writeln!(r, "\nDrawn in software, with no GPU: {}. Each may end {SOFTWARE_DRAWING_STEP:.0} MiB further above where it began than the check otherwise allows, for the one step the software driver's own memory takes; a leak smaller than that is not seen here.", self.software.iter().cloned().collect::<Vec<_>>().join(", "));
+        }
+
         let total = |subject: &str, measure: &str| self.values(subject, measure).iter().sum::<f64>();
         let _ = writeln!(r, "\n## Signals\n\nLate is DMX packets more than 50 ms after the one before, and pictures a sender skipped by its own clock.\n\n| Signal | Mean a second | Slowest sample | Longest gap, s | Late or skipped | Connection lost |\n|---|---|---|---|---|---|");
         let rate = self.values("lighting", "dmx_packets_a_second");
@@ -358,6 +372,28 @@ mod tests {
         let f = r.failures();
         assert_eq!(f.len(), 1, "{f:?}");
         assert!(f[0].starts_with("player: memory grew"), "{f:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_tool_drawn_in_software_is_allowed_the_drivers_one_step() {
+        let (mut r, dir) = record();
+        r.software.insert("display-player".into());
+        for i in 0..200 {
+            let t = i as f64 * 5.0;
+            // One step of 40 MiB half way through, as the driver takes.
+            let step = if i < 100 { 0.0 } else { 40.0 };
+            r.sample(t, "display-player", "memory_mib", 160.0 + step);
+            // The same step where there is a GPU is growth.
+            r.sample(t, "display-graphics", "memory_mib", 160.0 + step);
+            // And more than the step is growth even in software.
+            r.sample(t, "player", "memory_mib", 160.0 + i as f64);
+        }
+        r.software.insert("player".into());
+        let f = r.failures();
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(f[0].starts_with("display-graphics: memory grew") && f[1].starts_with("player: memory grew"), "{f:?}");
+        assert!(r.report("t", 1000.0, 1).contains("Drawn in software, with no GPU: display-player, player."));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

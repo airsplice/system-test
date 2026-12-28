@@ -400,6 +400,14 @@ longer. A run with fewer than 12 samples after the warm-up is not judged
 for growth, so a soak wants ten minutes at least, and hours to find a slow
 leak.
 
+On a computer with no GPU the tools draw with Mesa's software driver,
+which sets memory aside when a tool starts and first writes to it some
+minutes later: one step of 30 to 45 MiB, at no fixed time, and again
+after a tool is restarted. A tool found drawing that way may end 48 MiB
+further above where it began than the check otherwise allows, and the
+report says which tools those were. A leak smaller than that is not seen
+on such a computer; one with a GPU is judged without the allowance.
+
 The report gives processor use and how often OMT pictures arrive without
 judging them: both depend on the computer, and pictures are only sent when
 they change.

@@ -42,6 +42,20 @@ pub fn usage(pid: u32) -> Option<Usage> {
     Some(u)
 }
 
+/// Whether process `pid` draws with Mesa's software Vulkan driver, as the
+/// tools do on a computer with no GPU: the driver's library is among the
+/// files it has mapped.
+#[cfg(target_os = "linux")]
+pub fn draws_in_software(pid: u32) -> bool {
+    std::fs::read_to_string(Path::new("/proc").join(pid.to_string()).join("maps")).is_ok_and(|maps| maps.contains("libvulkan_lvp"))
+}
+
+/// Only Linux has the software driver.
+#[cfg(not(target_os = "linux"))]
+pub fn draws_in_software(_pid: u32) -> bool {
+    false
+}
+
 /// What the system clock's ticks are in nanoseconds, as a fraction.
 #[cfg(target_os = "macos")]
 #[repr(C)]
