@@ -167,6 +167,10 @@ unless given, with 2 universes for day and 16 for festival; their
   --film <time>    festival: how long each film is (as long as a set
                    lasts at this speed, an hour at most). Films are made
                    with ffmpeg the first time and kept in target/media
+  --codecs <list>  festival: the only codecs to make films in, as
+                   h264,hevc (of h264, av1, vp8, hevc, vp9; without it,
+                   those the computer plays: all on a Mac, hevc on a
+                   Raspberry Pi besides the first three). No 4K film then
   --sacn           festival: the lights over sACN (multicast), not Art-Net
   --screens        festival: a bigger rig, with more than one screen feed: a
                    second Player (OSC 8001, DMX address 11, patched as
@@ -266,6 +270,8 @@ options for level:
         sacn: bool,
         /// The festival with a second Player and two more Displays.
         screens: bool,
+        /// The only codecs the festival's films are made in; 0 for all.
+        codecs: u8,
     }
 
     fn options(mode: Mode, args: &[String]) -> Result<Options> {
@@ -295,6 +301,7 @@ options for level:
             film: None,
             sacn: false,
             screens: false,
+            codecs: 0,
         };
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -324,7 +331,7 @@ options for level:
             if matches!(flag.as_str(), "--hours" | "--speed") && !mode.is_day() {
                 bail!("{flag} is for day and festival\n\n{USAGE}");
             }
-            if flag == "--film" && mode != Mode::Festival {
+            if matches!(flag.as_str(), "--film" | "--codecs") && mode != Mode::Festival {
                 bail!("{flag} is for festival\n\n{USAGE}");
             }
             match flag.as_str() {
@@ -343,6 +350,7 @@ options for level:
                 "--seed" => o.seed = value()?.parse().context("--seed takes a whole number")?,
                 "--hours" => o.hours = value()?.parse().ok().filter(|h| (0.25..=48.0).contains(h)).context("--hours takes 0.25 to 48")?,
                 "--film" => o.film = Some(duration(value()?)?.clamp(Duration::from_secs(10), Duration::from_secs(4 * 3600))),
+                "--codecs" => o.codecs = festival::codecs(value()?)?,
                 "--speed" => o.speed = value()?.parse().ok().filter(|s| (1.0..=10000.0).contains(s)).context("--speed takes 1 to 10000")?,
                 other => bail!("unknown option {other}\n\n{USAGE}"),
             }
@@ -677,7 +685,7 @@ options for level:
             (None, Mode::Stress) => heavy::write(heavy::Load { universes: o.universes, size: o.size }, &here.join("show/media"), &dir.join("show"))?,
             (None, Mode::Festival) => {
                 let film = o.film.map_or_else(|| festival::film_seconds(o.hours, o.speed), |f| f.as_secs_f64());
-                festival::write(festival::Plan { hours: o.hours, universes: o.universes, size: o.size, film, sacn: o.sacn, screens: o.screens }, &here.join("target/media"), &dir.join("show"))?
+                festival::write(festival::Plan { hours: o.hours, universes: o.universes, size: o.size, film, sacn: o.sacn, screens: o.screens, codecs: o.codecs }, &here.join("target/media"), &dir.join("show"))?
             }
             (None, Mode::Day) => day::write(day::Plan { hours: o.hours, universes: o.universes, size: o.size }, &here.join("show/media"), &dir.join("show"))?,
             (given, _) => {
