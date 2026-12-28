@@ -116,8 +116,9 @@ mod os {
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
     use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
     use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_MENU};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, PostMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE};
     use windows_sys::core::BOOL;
 
     use super::{id, picture, strokes};
@@ -298,6 +299,35 @@ mod os {
         send(&[(VK_MENU, true), (VK_MENU, false)])?;
         // SAFETY: as above.
         unsafe { SetForegroundWindow(window) };
+        if comes_to_front(window) {
+            return Ok(());
+        }
+        // Still not: the window in front belongs to a program that has not
+        // been typed in (a Display filling a monitor, say). A thread that
+        // shares the input of the one in front may choose, so this thread
+        // joins it for the asking.
+        // SAFETY: the threads are joined and parted here; the calls take
+        // windows and thread numbers and do nothing to ones that have gone.
+        unsafe {
+            let me = GetCurrentThreadId();
+            let theirs = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+            let joined = theirs != 0 && theirs != me && AttachThreadInput(me, theirs, 1) != 0;
+            BringWindowToTop(window);
+            SetForegroundWindow(window);
+            if joined {
+                AttachThreadInput(me, theirs, 0);
+            }
+        }
+        if comes_to_front(window) {
+            return Ok(());
+        }
+        // Last, as taking it from the taskbar and back does.
+        // SAFETY: as above.
+        unsafe {
+            ShowWindow(window, SW_MINIMIZE);
+            ShowWindow(window, SW_RESTORE);
+            SetForegroundWindow(window);
+        }
         if !comes_to_front(window) {
             bail!("Windows would not bring the tool's window to the front, so no key can be pressed in it");
         }
