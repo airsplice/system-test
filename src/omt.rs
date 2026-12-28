@@ -153,6 +153,8 @@ fn receive(source: &airsplice_omt::Source, sound: bool, s: Arc<Mutex<State>>) ->
                         s.middles.pop_front();
                     }
                 }
+                // Only a receiver that asks for planes is given them, and this one asks for pictures.
+                Received::Planes { .. } => {}
                 Received::Sound { stereo, .. } => {
                     let rms = if stereo.is_empty() { 0.0 } else { (stereo.iter().map(|v| v * v).sum::<f32>() / stereo.len() as f32).sqrt() };
                     let mut s = s.lock().unwrap();

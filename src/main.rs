@@ -32,6 +32,8 @@ mod procs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod report;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod remote;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod rig;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod screen;
@@ -112,6 +114,11 @@ commands:
                    long film in a different codec for each act
   check            each tool's lints and tests, then the tools together,
                    and one page saying how it went on this computer
+  remote <host> <command>
+                   build here, then run one of run, soak, stress, day,
+                   festival or level on another computer of the same
+                   kind over SSH, and bring its run back (remote alone
+                   says more)
   allow-keys       on a Mac, ask for leave to press Save in the tools
   level <name>     several of the above in a row:
                      smoke  about 2 minutes: the show, twice
@@ -160,6 +167,10 @@ unless given, with 2 universes for day and 16 for festival; their
   --film <time>    festival: how long each film is (as long as a set
                    lasts at this speed, an hour at most). Films are made
                    with ffmpeg the first time and kept in target/media
+  --codecs <list>  festival: the only codecs to make films in, as
+                   h264,hevc (of h264, av1, vp8, hevc, vp9; without it,
+                   those the computer plays: all on a Mac, hevc on a
+                   Raspberry Pi besides the first three). No 4K film then
   --sacn           festival: the lights over sACN (multicast), not Art-Net
   --screens        festival: a bigger rig, with more than one screen feed: a
                    second Player (OSC 8001, DMX address 11, patched as
@@ -259,6 +270,8 @@ options for level:
         sacn: bool,
         /// The festival with a second Player and two more Displays.
         screens: bool,
+        /// The only codecs the festival's films are made in; 0 for all.
+        codecs: u8,
     }
 
     fn options(mode: Mode, args: &[String]) -> Result<Options> {
@@ -288,6 +301,7 @@ options for level:
             film: None,
             sacn: false,
             screens: false,
+            codecs: 0,
         };
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -317,7 +331,7 @@ options for level:
             if matches!(flag.as_str(), "--hours" | "--speed") && !mode.is_day() {
                 bail!("{flag} is for day and festival\n\n{USAGE}");
             }
-            if flag == "--film" && mode != Mode::Festival {
+            if matches!(flag.as_str(), "--film" | "--codecs") && mode != Mode::Festival {
                 bail!("{flag} is for festival\n\n{USAGE}");
             }
             match flag.as_str() {
@@ -336,6 +350,7 @@ options for level:
                 "--seed" => o.seed = value()?.parse().context("--seed takes a whole number")?,
                 "--hours" => o.hours = value()?.parse().ok().filter(|h| (0.25..=48.0).contains(h)).context("--hours takes 0.25 to 48")?,
                 "--film" => o.film = Some(duration(value()?)?.clamp(Duration::from_secs(10), Duration::from_secs(4 * 3600))),
+                "--codecs" => o.codecs = festival::codecs(value()?)?,
                 "--speed" => o.speed = value()?.parse().ok().filter(|s| (1.0..=10000.0).contains(s)).context("--speed takes 1 to 10000")?,
                 other => bail!("unknown option {other}\n\n{USAGE}"),
             }
@@ -362,6 +377,7 @@ options for level:
             Some("festival") => run(&options(Mode::Festival, &args[1..])?),
             Some("level") => level(&args[1..]),
             Some("check") => crate::check::main(&args[1..]),
+            Some("remote") => crate::remote::main(&args[1..], &stamp()),
             Some("allow-keys") => allow_keys(),
             _ => {
                 eprint!("{USAGE}");
@@ -423,7 +439,7 @@ options for level:
             }
         }
         let parts = parts(name, light).with_context(|| format!("no level called {name}: there are smoke, short, long, day and festival"))?;
-        let dir = out.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("runs").join(format!("{}-{name}", stamp())));
+        let dir = out.unwrap_or_else(|| rig::home().join("runs").join(format!("{}-{name}", stamp())));
         std::fs::create_dir_all(&dir)?;
         // SAFETY: the handler only stores to an atomic. The part running
         // hears the same signal, stops and writes its report; this then
@@ -491,6 +507,9 @@ options for level:
                 && starts == tool.starts
             {
                 record.sample(t, tool.name, "processor_percent", 100.0 * (u.cpu_seconds - before) / (now - then).as_secs_f64().max(1e-3));
+            }
+            if !record.software.contains(tool.name) && procs::draws_in_software(tool.pid()) {
+                record.software.insert(tool.name.to_string());
             }
             record.sample(t, tool.name, "memory_mib", u.memory);
             record.sample(t, tool.name, "threads", u.threads as f64);
@@ -656,7 +675,7 @@ options for level:
     }
 
     fn run(o: &Options) -> Result<bool> {
-        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let here = rig::home();
         let dir = o.out.clone().unwrap_or_else(|| here.join("runs").join(stamp()));
         std::fs::create_dir_all(&dir)?;
         let dir = dir.canonicalize()?;
@@ -666,7 +685,7 @@ options for level:
             (None, Mode::Stress) => heavy::write(heavy::Load { universes: o.universes, size: o.size }, &here.join("show/media"), &dir.join("show"))?,
             (None, Mode::Festival) => {
                 let film = o.film.map_or_else(|| festival::film_seconds(o.hours, o.speed), |f| f.as_secs_f64());
-                festival::write(festival::Plan { hours: o.hours, universes: o.universes, size: o.size, film, sacn: o.sacn, screens: o.screens }, &here.join("target/media"), &dir.join("show"))?
+                festival::write(festival::Plan { hours: o.hours, universes: o.universes, size: o.size, film, sacn: o.sacn, screens: o.screens, codecs: o.codecs }, &here.join("target/media"), &dir.join("show"))?
             }
             (None, Mode::Day) => day::write(day::Plan { hours: o.hours, universes: o.universes, size: o.size }, &here.join("show/media"), &dir.join("show"))?,
             (given, _) => {
@@ -675,6 +694,9 @@ options for level:
                 dir.join("show").join(original.file_name().unwrap_or_default())
             }
         };
+        // Before anything reads it: Lighting takes where its DMX goes
+        // from the show.
+        let dmx_here = rig::dmx_stays_here() && rig::keep_dmx_here(&show_path)?;
         let show = Show::load(&show_path)?;
         // SAFETY: the handler only stores to an atomic.
         unsafe {
@@ -736,7 +758,10 @@ options for level:
             record.conditions.push("No sound server to run (`pulseaudio`): the tools' silent sound device takes sound as fast as it is given, so Player's clock runs away with a film and nothing here says how well it keeps its pace".into());
         }
         let feed = show_path.with_file_name("scores.csv");
-        let plan = Plan { flood: o.flood, viewers: o.viewers, feed: (o.mode == Mode::Stress && feed.is_file()).then_some(feed), player_osc: 8000, graphics_osc: 8100, lighting_osc: rig::LIGHTING_OSC, artnet: airsplice_dmx::ARTNET_PORT, seed: o.seed };
+        let plan = Plan { flood: o.flood, viewers: o.viewers, feed: (o.mode == Mode::Stress && feed.is_file()).then_some(feed), player_osc: 8000, graphics_osc: 8100, lighting_osc: rig::LIGHTING_OSC, artnet: airsplice_dmx::ARTNET_PORT, artnet_to: if dmx_here { rig::DMX_HERE.parse()? } else { std::net::Ipv4Addr::BROADCAST }, seed: o.seed };
+        if dmx_here {
+            record.conditions.push(format!("The lights' Art-Net is kept on this computer (sent to {}), not broadcast to its networks", rig::DMX_HERE));
+        }
         let pressure = Pressure::start(&plan, &names, discovery.clone());
         if o.mode == Mode::Stress && o.show.is_none() {
             let dimmers = 412 + 512 * (o.universes as u32 - 1);

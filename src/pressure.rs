@@ -148,6 +148,8 @@ pub struct Plan {
     pub graphics_osc: u16,
     pub lighting_osc: u16,
     pub artnet: u16,
+    /// Where stray Art-Net goes: broadcast, or this computer alone.
+    pub artnet_to: std::net::Ipv4Addr,
     pub seed: u64,
 }
 
@@ -172,8 +174,8 @@ impl Pressure {
                 let player = SocketAddr::from(([127, 0, 0, 1], plan.player_osc));
                 let graphics = SocketAddr::from(([127, 0, 0, 1], plan.graphics_osc));
                 let lighting = SocketAddr::from(([127, 0, 0, 1], plan.lighting_osc));
-                // Broadcast, as Lighting's own DMX is, so Player hears it.
-                let artnet = SocketAddr::from(([255, 255, 255, 255], plan.artnet));
+                // Where Lighting's own DMX goes, so Player hears it.
+                let artnet = SocketAddr::from((plan.artnet_to, plan.artnet));
                 // In bursts every 10 ms, as a busy network delivers.
                 let burst = (plan.flood / 100).max(1);
                 let mut due = Instant::now();

@@ -132,8 +132,16 @@ computer has, to try the tools as they start on a machine without one.
 
 UDP port 6454 (Art-Net), UDP 8100 (Graphics' OSC) and TCP 6400 and up (OMT)
 must be free, so stop any Airsplice tools already running on the computer.
-Lighting broadcasts its DMX, so other Art-Net devices on the network will
-see the test's levels in universe 0: do not run it on a show network.
+On Linux the test's Art-Net stays on the computer: Lighting is told to
+send it to `127.255.255.255`, which reaches every listener there and no
+network, and the stress test's stray Art-Net goes the same way. Broadcast
+as a desk sends it, the stress test puts hundreds of packets a second on
+every network the computer is on, and over Wi-Fi that is enough to take
+the network down. `AIRSPLICE_TEST_DMX=network` broadcasts it instead, to
+test that path: then other Art-Net devices on the network see the test's
+levels, so not on a show network, and not over Wi-Fi. A Mac has no such
+address and always broadcasts, and sACN (`festival --sacn`) is multicast
+to the network on both.
 
 ## Levels
 
@@ -365,6 +373,52 @@ Unknowns, most likely first:
 4. Processor time on Apple's processors, which is counted in the
    clock's ticks and converted.
 
+## On another computer
+
+`remote` runs the rig on another computer from this one, over SSH:
+
+```
+cargo run --release -- remote pi@raspberrypi level short
+```
+
+The tools and the rig are built here, copied to `~/airsplice-system-test`
+there, and run there; what the run prints comes back as it happens, and
+its folder is brought back to `runs/<date and time>-<host>` when it ends.
+Nothing is compiled on the other computer, and it needs no checkout and
+no Rust: a Raspberry Pi is tested in the time the test takes, not the
+time a Pi takes to build. Stopping it here stops the rig there.
+
+| It needs | |
+|---|---|
+| The same system and processor as this computer, with libraries no older | the binaries built here are the ones run there. `remote` refuses a different system or processor; a devcontainer on an Apple silicon Mac (Debian, arm64) matches a Raspberry Pi 5 on Raspberry Pi OS of the same Debian release |
+| SSH that lets this computer in without asking | a key of this computer's in `~/.ssh/authorized_keys` there |
+| `rsync` on both | the copying |
+| What the rig needs to run (see "What it needs") | or, on a Pi, `setup-pi` below |
+
+`run`, `soak`, `stress`, `day`, `festival` and `level` can be run this
+way, with their options other than `--out`, `--binaries` and `--show`,
+which name folders here. `--env NAME=value`, before the command, sets a
+variable for the rig there, as do the lines of `~/airsplice-system-test/env`
+there (`NAME=value`, no spaces) for every run.
+
+### A Raspberry Pi
+
+```
+cargo run --release -- remote pi@raspberrypi setup-pi
+```
+
+Once, for a Pi running Raspberry Pi OS with its desktop, logged in, and a
+monitor attached. It installs nothing and asks for no password:
+
+| It does | Because |
+|---|---|
+| Fetches the `pulseaudio` and `libasound2-plugins` packages and unpacks them beside the rig | the rig runs a sound server of its own; installing PulseAudio beside the desktop's PipeWire would change the Pi's own sound |
+| Has each tool's X server be `helpers/xwayland.sh` | Xvfb has no GPU and the Pi's driver will not draw to it, so the tools would not start. This gives each tool an Xwayland window of its own on the desktop, drawn with the Pi's GPU, which is what there is to test on a Pi |
+| Writes both to `env` there | so every `remote` run uses them |
+
+The tools' windows cover the Pi's desktop for the length of a run. The Pi
+has a GPU, so levels are run there without `--light`.
+
 ## What a run keeps
 
 Everything is in the run's folder:
@@ -399,6 +453,14 @@ run, after a warm-up of a minute or a tenth of the run, whichever is
 longer. A run with fewer than 12 samples after the warm-up is not judged
 for growth, so a soak wants ten minutes at least, and hours to find a slow
 leak.
+
+On a computer with no GPU the tools draw with Mesa's software driver,
+which sets memory aside when a tool starts and first writes to it some
+minutes later: one step of 30 to 45 MiB, at no fixed time, and again
+after a tool is restarted. A tool found drawing that way may end 48 MiB
+further above where it began than the check otherwise allows, and the
+report says which tools those were. A leak smaller than that is not seen
+on such a computer; one with a GPU is judged without the allowance.
 
 The report gives processor use and how often OMT pictures arrive without
 judging them: both depend on the computer, and pictures are only sent when
@@ -484,7 +546,7 @@ for one system.
 | Linux | yes | yes |
 | macOS | yes | yes; `smoke` has passed there (see "On a Mac") |
 | Windows | yes | not yet: the rig has no Windows part. `check` says so and carries on |
-| Raspberry Pi 5 | yes, run on the Pi itself | yes with the Linux packages above; a level made for its screen and decoder is still to come |
+| Raspberry Pi 5 | yes, run on the Pi itself | yes, from another computer with `remote` (see "On another computer"); a level made for its screen and decoder is still to come |
 
 To set a computer up: install Rust with `rustup`, clone the five
 repositories side by side, and run the command from this one. The

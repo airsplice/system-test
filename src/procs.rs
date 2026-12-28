@@ -42,6 +42,23 @@ pub fn usage(pid: u32) -> Option<Usage> {
     Some(u)
 }
 
+/// Whether process `pid` draws with Mesa's software Vulkan driver, as the
+/// tools do on a computer with no GPU: it has the driver's own threads,
+/// which are named `llvmpipe-0` and up. The driver's library says
+/// nothing, since every installed driver is loaded to be asked what it
+/// has.
+#[cfg(target_os = "linux")]
+pub fn draws_in_software(pid: u32) -> bool {
+    let Ok(tasks) = std::fs::read_dir(Path::new("/proc").join(pid.to_string()).join("task")) else { return false };
+    tasks.flatten().any(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|name| name.starts_with("llvmpipe")))
+}
+
+/// Only Linux has the software driver.
+#[cfg(not(target_os = "linux"))]
+pub fn draws_in_software(_pid: u32) -> bool {
+    false
+}
+
 /// What the system clock's ticks are in nanoseconds, as a fraction.
 #[cfg(target_os = "macos")]
 #[repr(C)]

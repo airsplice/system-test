@@ -44,17 +44,62 @@ pub const PLAYER_2_OSC: u16 = 8001;
 pub const TOOLS: [(&str, &str); 4] = [("player", "airsplice-player"), ("lighting", "airsplice-lighting"), ("graphics", "airsplice-graphics"), ("display", "airsplice-display")];
 
 
+/// The folder the rig works from: its show, its runs and what it builds.
+/// This repository, or the folder `AIRSPLICE_TEST_HOME` names when the
+/// rig has been copied to a computer that has no checkout (see `remote`).
+pub fn home() -> PathBuf {
+    std::env::var_os("AIRSPLICE_TEST_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}
+
+/// The address Art-Net is sent to so that it stays on this computer: the
+/// loopback network's broadcast address, which Linux delivers to every
+/// listener here and to no network.
+pub const DMX_HERE: &str = "127.255.255.255";
+
+/// Whether the test's Art-Net is kept on this computer. On Linux it is,
+/// unless `AIRSPLICE_TEST_DMX=network`: broadcast as a desk sends it, the
+/// stress test's hundreds of packets a second go out of every network the
+/// computer is on, and over Wi-Fi that is enough to take the network
+/// down. A Mac has no such address, so there it is broadcast.
+pub fn dmx_stays_here() -> bool {
+    cfg!(target_os = "linux") && !std::env::var_os("AIRSPLICE_TEST_DMX").is_some_and(|v| v == "network")
+}
+
+/// `show` as text, with Lighting's Art-Net sent to [`DMX_HERE`]; none
+/// when it does not send Art-Net or already says where to.
+fn dmx_kept_here(show: &str) -> Option<String> {
+    if show.lines().any(|l| l.trim_start().starts_with("dmx_host:")) {
+        return None;
+    }
+    let line = show.lines().find(|l| l.trim() == "protocol: artnet")?;
+    let indent = &line[..line.len() - line.trim_start().len()];
+    Some(show.replacen(line, &format!("{line}\n{indent}dmx_host: {DMX_HERE}"), 1))
+}
+
+/// Have the show at `path` keep its Art-Net on this computer; whether it
+/// now does.
+pub fn keep_dmx_here(path: &Path) -> Result<bool> {
+    let text = std::fs::read_to_string(path)?;
+    match dmx_kept_here(&text) {
+        Some(kept) => {
+            std::fs::write(path, kept)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 /// The folder holding this repository and the tools' repositories.
 pub fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
-/// Where `build` builds the tools: this repository's `target/apps`, or
+/// Where `build` builds the tools: `target/apps` in [`home`], or
 /// the folder `AIRSPLICE_TEST_APPS` names. Two computers that share one
 /// checkout (a container and its host) each need their own, or each
 /// overwrites the other's binaries with ones it cannot run.
 fn apps() -> PathBuf {
-    std::env::var_os("AIRSPLICE_TEST_APPS").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps"))
+    std::env::var_os("AIRSPLICE_TEST_APPS").map(PathBuf::from).unwrap_or_else(|| home().join("target/apps"))
 }
 
 /// Where `build` puts the tools' binaries.
@@ -580,5 +625,19 @@ impl Rig {
             rig.tools.push(Tool { name, display, log, child, server, process, monitor, command, starts: 1 });
         }
         Ok(rig)
+    }
+}
+
+#[cfg(test)]
+mod dmx_tests {
+    use super::*;
+
+    #[test]
+    fn a_show_that_broadcasts_art_net_is_made_to_keep_it_here() {
+        let show = "lighting:\n  output:\n    protocol: artnet\n    osc_port: 8100\n";
+        assert_eq!(dmx_kept_here(show).unwrap(), "lighting:\n  output:\n    protocol: artnet\n    dmx_host: 127.255.255.255\n    osc_port: 8100\n");
+        // One that says where its DMX goes, or sends sACN, is left alone.
+        assert_eq!(dmx_kept_here("output:\n  protocol: artnet\n  dmx_host: 10.0.0.2\n"), None);
+        assert_eq!(dmx_kept_here("output:\n  protocol: sacn\n"), None);
     }
 }

@@ -19,12 +19,12 @@ anyhow = "1"
 # The tools' own file reader and OMT receiver, from the player checkout
 # beside this one, as the other tools use them.
 # Art-Net and sACN packets, as Lighting sends and Player receives them.
-airsplice-dmx = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
-airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
-airsplice-omt = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-dmx = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-omt = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
 # The console's fixture library, from the lighting checkout: the festival
 # show patches real fixtures, and works out their bytes as the console does.
-airsplice-fixture = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-fixture = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
 libc = "0.2"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }

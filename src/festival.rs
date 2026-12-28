@@ -34,6 +34,28 @@ pub struct Plan {
     /// A second Player, as channel 51 at address 11, playing the next
     /// act's film beside the first.
     pub screens: bool,
+    /// The only codecs to make films in, as [`codecs`] reads them; 0 for
+    /// every one this computer plays.
+    pub codecs: u8,
+}
+
+/// The codecs a film can be made in, in the order of their bits.
+pub const CODECS: [&str; 5] = ["h264", "av1", "vp8", "hevc", "vp9"];
+
+/// `h264,hevc` as the bits of [`Plan::codecs`].
+pub fn codecs(text: &str) -> Result<u8> {
+    let mut bits = 0;
+    for name in text.split(',') {
+        let at = CODECS.iter().position(|c| *c == name.trim()).with_context(|| format!("no codec called {name}: there are {}", CODECS.join(", ")))?;
+        bits |= 1 << at;
+    }
+    Ok(bits)
+}
+
+/// Whether this computer is a Raspberry Pi, which decodes HEVC in
+/// hardware.
+fn raspberry_pi() -> bool {
+    std::fs::read_to_string("/proc/device-tree/model").is_ok_and(|model| model.starts_with("Raspberry Pi"))
 }
 
 /// What of a fixture a cue sets.
@@ -189,17 +211,33 @@ fn films(plan: Plan) -> Vec<Film> {
     let film = |codec: &str, ext: &str, size: (u32, u32), video: &[&'static str], audio: &[&'static str]| Film { name: format!("set-{codec}-{}x{}-{secs}s.{ext}", size.0, size.1), size, video: video.to_vec(), audio: audio.to_vec() };
     let aac: &[&str] = &["-c:a", "aac", "-b:a", "128k"];
     let opus: &[&str] = &["-c:a", "libopus", "-b:a", "96k"];
-    let mut out = vec![
-        film("h264", "mp4", plan.size, &["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "8M", "-g", "60", "-movflags", "+faststart"], aac),
-        film("av1", "mkv", plan.size, &["-c:v", "libsvtav1", "-preset", "12", "-b:v", "4M", "-g", "60"], opus),
-        film("vp8", "webm", plan.size, &["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "6M", "-g", "60"], &["-c:a", "libvorbis", "-b:a", "128k"]),
-    ];
-    // Hardware decoders a Mac has and other computers do not.
-    if cfg!(target_os = "macos") {
+    let asked = |codec: &str| CODECS.iter().position(|c| *c == codec).is_some_and(|at| plan.codecs & (1 << at) != 0);
+    // Without codecs named: those every computer decodes itself, and
+    // those this one has hardware for (a Mac both, a Raspberry Pi HEVC).
+    let wanted = |codec: &str| match (plan.codecs, codec) {
+        (0, "hevc") => cfg!(target_os = "macos") || raspberry_pi(),
+        (0, "vp9") => cfg!(target_os = "macos"),
+        (0, _) => true,
+        _ => asked(codec),
+    };
+    let mut out = Vec::new();
+    if wanted("h264") {
+        out.push(film("h264", "mp4", plan.size, &["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "8M", "-g", "60", "-movflags", "+faststart"], aac));
+    }
+    if wanted("av1") {
+        out.push(film("av1", "mkv", plan.size, &["-c:v", "libsvtav1", "-preset", "12", "-b:v", "4M", "-g", "60"], opus));
+    }
+    if wanted("vp8") {
+        out.push(film("vp8", "webm", plan.size, &["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "6M", "-g", "60"], &["-c:a", "libvorbis", "-b:a", "128k"]));
+    }
+    if wanted("hevc") {
         out.push(film("hevc", "mp4", plan.size, &["-c:v", "libx265", "-preset", "ultrafast", "-b:v", "6M", "-g", "60", "-tag:v", "hvc1", "-movflags", "+faststart"], aac));
+    }
+    if wanted("vp9") {
         out.push(film("vp9", "webm", plan.size, &["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-b:v", "5M", "-g", "60"], opus));
     }
-    if plan.size.0 >= 1920 {
+    // 4K only where the codecs are left to the computer.
+    if plan.size.0 >= 1920 && plan.codecs == 0 {
         out.push(film("h264", "mp4", (3840, 2160), &["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "30M", "-g", "60", "-movflags", "+faststart"], aac));
     }
     out
@@ -580,7 +618,7 @@ mod tests {
     use super::*;
 
     fn plan(hours: f64, universes: u16) -> Plan {
-        Plan { hours, universes, size: (1280, 720), film: 60.0, sacn: false, screens: false }
+        Plan { hours, universes, size: (1280, 720), film: 60.0, sacn: false, screens: false, codecs: 0 }
     }
 
     fn films_for(plan: Plan) -> Vec<String> {
@@ -712,11 +750,15 @@ mod tests {
 
     #[test]
     fn films_are_one_a_codec_as_long_as_a_set_and_4k_when_the_canvas_is_big() {
-        let names = |size| films(Plan { hours: 11.0, universes: 4, size, film: 90.0, sacn: false, screens: false }).into_iter().map(|f| f.name).collect::<Vec<_>>();
+        let names = |size| films(Plan { hours: 11.0, universes: 4, size, film: 90.0, sacn: false, screens: false, codecs: 0 }).into_iter().map(|f| f.name).collect::<Vec<_>>();
         let small = names((1280, 720));
         assert!(small.contains(&"set-h264-1280x720-90s.mp4".to_string()) && small.iter().any(|n| n.starts_with("set-av1")) && small.iter().any(|n| n.starts_with("set-vp8")));
         assert!(!small.iter().any(|n| n.contains("3840")));
         assert!(names((1920, 1080)).contains(&"set-h264-3840x2160-90s.mp4".to_string()));
+        // Named, only those: HEVC wherever it is asked for, and no 4K.
+        let only = films(Plan { hours: 2.0, universes: 1, size: (1920, 1080), film: 90.0, sacn: false, screens: false, codecs: codecs("hevc, h264").unwrap() }).into_iter().map(|f| f.name).collect::<Vec<_>>();
+        assert_eq!(only, ["set-h264-1920x1080-90s.mp4", "set-hevc-1920x1080-90s.mp4"]);
+        assert!(codecs("h264,mpeg2").is_err());
         // A set is about 45 minutes of an act's 65.
         assert!((2600.0..=2800.0).contains(&film_seconds(11.0, 1.0)), "{}", film_seconds(11.0, 1.0));
         assert_eq!(film_seconds(11.0, 60.0), 106.0);
