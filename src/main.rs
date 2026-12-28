@@ -753,7 +753,8 @@ options for level:
         wait("Lighting's window did not open", patience, || stage.lighting.windows().is_ok_and(|n| n > 0))?;
         wait("no DMX from Lighting", patience, || stage.dmx.packets() > 0)?;
         wait("Player's OMT did not connect", patience, || stage.player.connected())?;
-        wait("Graphics' OMT did not connect", patience, || stage.graphics.connected() && stage.graphics.pictures() > 0)?;
+        wait("Graphics' OMT did not connect", patience, || stage.graphics.connected())?;
+        wait("Graphics sent no picture", patience, || stage.graphics.pictures() > 0)?;
         wait("Player 2's OMT did not connect", patience, || stage.player2.as_ref().is_none_or(Watch::connected))?;
         let displays = || [stage.display_player.as_ref(), stage.display_graphics.as_ref(), stage.display_player2.as_ref(), stage.display_player_b.as_ref()].into_iter().flatten();
         wait("Display did not open its outputs", patience, || displays().all(|d| d.windows().is_ok_and(|n| n > 0)))?;
