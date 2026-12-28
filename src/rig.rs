@@ -44,17 +44,24 @@ pub const PLAYER_2_OSC: u16 = 8001;
 pub const TOOLS: [(&str, &str); 4] = [("player", "airsplice-player"), ("lighting", "airsplice-lighting"), ("graphics", "airsplice-graphics"), ("display", "airsplice-display")];
 
 
+/// The folder the rig works from: its show, its runs and what it builds.
+/// This repository, or the folder `AIRSPLICE_TEST_HOME` names when the
+/// rig has been copied to a computer that has no checkout (see `remote`).
+pub fn home() -> PathBuf {
+    std::env::var_os("AIRSPLICE_TEST_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}
+
 /// The folder holding this repository and the tools' repositories.
 pub fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
-/// Where `build` builds the tools: this repository's `target/apps`, or
+/// Where `build` builds the tools: `target/apps` in [`home`], or
 /// the folder `AIRSPLICE_TEST_APPS` names. Two computers that share one
 /// checkout (a container and its host) each need their own, or each
 /// overwrites the other's binaries with ones it cannot run.
 fn apps() -> PathBuf {
-    std::env::var_os("AIRSPLICE_TEST_APPS").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/apps"))
+    std::env::var_os("AIRSPLICE_TEST_APPS").map(PathBuf::from).unwrap_or_else(|| home().join("target/apps"))
 }
 
 /// Where `build` puts the tools' binaries.

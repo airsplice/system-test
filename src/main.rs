@@ -32,6 +32,8 @@ mod procs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod report;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod remote;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod rig;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod screen;
@@ -112,6 +114,11 @@ commands:
                    long film in a different codec for each act
   check            each tool's lints and tests, then the tools together,
                    and one page saying how it went on this computer
+  remote <host> <command>
+                   build here, then run one of run, soak, stress, day,
+                   festival or level on another computer of the same
+                   kind over SSH, and bring its run back (remote alone
+                   says more)
   allow-keys       on a Mac, ask for leave to press Save in the tools
   level <name>     several of the above in a row:
                      smoke  about 2 minutes: the show, twice
@@ -362,6 +369,7 @@ options for level:
             Some("festival") => run(&options(Mode::Festival, &args[1..])?),
             Some("level") => level(&args[1..]),
             Some("check") => crate::check::main(&args[1..]),
+            Some("remote") => crate::remote::main(&args[1..], &stamp()),
             Some("allow-keys") => allow_keys(),
             _ => {
                 eprint!("{USAGE}");
@@ -423,7 +431,7 @@ options for level:
             }
         }
         let parts = parts(name, light).with_context(|| format!("no level called {name}: there are smoke, short, long, day and festival"))?;
-        let dir = out.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("runs").join(format!("{}-{name}", stamp())));
+        let dir = out.unwrap_or_else(|| rig::home().join("runs").join(format!("{}-{name}", stamp())));
         std::fs::create_dir_all(&dir)?;
         // SAFETY: the handler only stores to an atomic. The part running
         // hears the same signal, stops and writes its report; this then
@@ -659,7 +667,7 @@ options for level:
     }
 
     fn run(o: &Options) -> Result<bool> {
-        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let here = rig::home();
         let dir = o.out.clone().unwrap_or_else(|| here.join("runs").join(stamp()));
         std::fs::create_dir_all(&dir)?;
         let dir = dir.canonicalize()?;
