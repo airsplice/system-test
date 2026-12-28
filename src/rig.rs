@@ -543,11 +543,21 @@ fn places(screens: bool) -> Result<Vec<Place>> {
     Ok(places)
 }
 
-/// On a Mac a Display takes a whole monitor, so each is started only
-/// for a monitor beyond the main one: the second shows Player, the third
-/// Graphics, with `screens` the fourth the second Player and the fifth
-/// a second showing the first. `AIRSPLICE_TEST_DISPLAY=main` gives the main
-/// monitor to Player's, covering the desktop for the length of the run.
+/// Which Display gets which monitor (counted from 0, the main one) where
+/// a Display takes a whole monitor. The monitors beyond the main one go
+/// in order to Player's Display, Graphics', and with `screens` the second
+/// Player's and a second for the first Player. With `main`
+/// (`AIRSPLICE_TEST_DISPLAY=main`) the main monitor is given too, to the
+/// first Display left without one: Player's on a computer with one
+/// monitor, Graphics' with two. The desktop is covered for the run.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn displays(monitors: usize, main: bool, screens: bool) -> Vec<(&'static str, usize)> {
+    let names: &[&str] = if screens { &["display-player", "display-graphics", "display-player-2", "display-player-b"] } else { &["display-player", "display-graphics"] };
+    let free = (1..monitors).chain(main.then_some(0));
+    names.iter().copied().zip(free).collect()
+}
+
+/// On a Mac a Display takes a whole monitor: see [`displays`].
 #[cfg(target_os = "macos")]
 fn places(screens: bool) -> Result<Vec<Place>> {
     let monitors = crate::mac::monitors();
@@ -557,27 +567,15 @@ fn places(screens: bool) -> Result<Vec<Place>> {
         places.push(place("player-2", "airsplice-player", 0));
     }
     places.push(place("graphics", "airsplice-graphics", 0));
-    if std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main") {
-        places.push(place("display-player", "airsplice-display", 0));
-    } else if monitors.len() > 1 {
-        places.push(place("display-player", "airsplice-display", 1));
-    }
-    if monitors.len() > 2 {
-        places.push(place("display-graphics", "airsplice-display", 2));
-    }
-    if screens && monitors.len() > 3 {
-        places.push(place("display-player-2", "airsplice-display", 3));
-    }
-    if screens && monitors.len() > 4 {
-        places.push(place("display-player-b", "airsplice-display", 4));
+    let main = std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main");
+    for (name, monitor) in displays(monitors.len(), main, screens) {
+        places.push(place(name, "airsplice-display", monitor));
     }
     places.push(place("lighting", "airsplice-lighting", 0));
     Ok(places)
 }
 
-/// On Windows as on a Mac: a Display takes a whole monitor, so each is
-/// started only for a monitor beyond the main one, in the same order,
-/// and `AIRSPLICE_TEST_DISPLAY=main` gives the main monitor to Player's.
+/// On Windows as on a Mac: see [`displays`].
 #[cfg(target_os = "windows")]
 fn places(screens: bool) -> Result<Vec<Place>> {
     let monitors = crate::win::monitors();
@@ -587,19 +585,9 @@ fn places(screens: bool) -> Result<Vec<Place>> {
         places.push(place("player-2", "airsplice-player", 0));
     }
     places.push(place("graphics", "airsplice-graphics", 0));
-    if std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main") {
-        places.push(place("display-player", "airsplice-display", 0));
-    } else if monitors.len() > 1 {
-        places.push(place("display-player", "airsplice-display", 1));
-    }
-    if monitors.len() > 2 {
-        places.push(place("display-graphics", "airsplice-display", 2));
-    }
-    if screens && monitors.len() > 3 {
-        places.push(place("display-player-2", "airsplice-display", 3));
-    }
-    if screens && monitors.len() > 4 {
-        places.push(place("display-player-b", "airsplice-display", 4));
+    let main = std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main");
+    for (name, monitor) in displays(monitors.len(), main, screens) {
+        places.push(place(name, "airsplice-display", monitor));
     }
     places.push(place("lighting", "airsplice-lighting", 0));
     Ok(places)
@@ -722,6 +710,16 @@ impl Rig {
 #[cfg(test)]
 mod dmx_tests {
     use super::*;
+
+    #[test]
+    fn displays_take_the_monitors_beyond_the_main_one_and_it_too_when_asked() {
+        assert!(displays(1, false, false).is_empty());
+        assert_eq!(displays(1, true, false), [("display-player", 0)]);
+        assert_eq!(displays(2, false, false), [("display-player", 1)]);
+        assert_eq!(displays(2, true, false), [("display-player", 1), ("display-graphics", 0)]);
+        assert_eq!(displays(3, true, false), [("display-player", 1), ("display-graphics", 2)]);
+        assert_eq!(displays(5, false, true), [("display-player", 1), ("display-graphics", 2), ("display-player-2", 3), ("display-player-b", 4)]);
+    }
 
     #[test]
     fn a_show_that_broadcasts_art_net_is_made_to_keep_it_here() {

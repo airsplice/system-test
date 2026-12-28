@@ -348,7 +348,7 @@ cargo run --release -- run
 | Without Accessibility the run goes ahead, and the tools are not asked to save; `--keys` needs it | GO and BACK go over OSC, which needs no permission |
 | A Display is started only for a monitor beyond the main one: the second shows Player, the third Graphics | a Display fills a whole monitor |
 | With `festival --screens`, the fourth monitor shows the second Player and the fifth the first again | as above |
-| With one monitor, what the Displays show is not checked; `AIRSPLICE_TEST_DISPLAY=main` gives it to Player's Display for the length of the run | as above |
+| A Display left without a monitor is not started, and what it would show is not checked. `AIRSPLICE_TEST_DISPLAY=main` gives the main monitor to the first one left without (Player's with one monitor, Graphics' with two), covering the desktop for the length of the run | as above |
 | Save is Command+S | the tools' own shortcut there |
 | What a monitor shows is matched to sRGB before it is compared (`sips`) | a capture is in the monitor's own colours, and a wide-gamut screen shows sRGB red as (234, 51, 35) |
 
@@ -394,7 +394,7 @@ Stop any Airsplice tools already running first.
 | The tools open on your desktop, and sound plays | there is no spare screen to give each one |
 | A tool's window is brought to the front for each key the test presses in it (Save, and GO and BACK with `--keys`), so leave the keyboard and mouse alone for the length of a run | Windows types only into the window in front |
 | A Display is started only for a monitor beyond the main one, as on a Mac: the second shows Player, the third Graphics, and with `festival --screens` the fourth and fifth | a Display fills a whole monitor |
-| With one monitor, what the Displays show is not checked; `AIRSPLICE_TEST_DISPLAY=main` gives it to Player's Display for the length of the run | as above |
+| A Display left without a monitor is not started, and what it would show is not checked. `AIRSPLICE_TEST_DISPLAY=main` gives the main monitor to the first one left without (Player's with one monitor, Graphics' with two), covering the desktop for the length of the run | as above |
 | Save is Control+S | the tools' own shortcut there |
 | Open files are the process's handles: files, and sockets, threads, events and registry keys with them | it is the count Windows keeps |
 | A tool is frozen by suspending its process, and asked to stop by closing its windows | Windows has no signals |

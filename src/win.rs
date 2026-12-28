@@ -118,7 +118,7 @@ mod os {
     use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_MENU};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, PostMessageW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, SetWindowPos, ShowWindow, WM_CLOSE};
     use windows_sys::core::BOOL;
 
     use super::{id, picture, strokes};
@@ -426,8 +426,25 @@ mod os {
             Ok(())
         }
 
+        /// Keep the tool's windows that fill a monitor above the others
+        /// there: a Display given the main monitor shares it with the
+        /// tools' own windows, which are brought to the front to be typed
+        /// in and would be what is read off it. Typing still goes to the
+        /// window in front.
+        fn keep_output_on_top(&self) {
+            let monitors = monitors();
+            for window in windows_of(self.pid.load(Ordering::Relaxed)) {
+                if bounds(window).is_some_and(|r| monitors.iter().any(|m| r.left <= m.left && r.top <= m.top && r.right >= m.left + m.width && r.bottom >= m.top + m.height)) {
+                    // SAFETY: takes a window and does nothing to one that
+                    // has gone; it is neither moved, sized nor typed in.
+                    unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                }
+            }
+        }
+
         /// What the monitor shows now.
         pub fn grab(&self) -> Result<Picture> {
+            self.keep_output_on_top();
             let monitors = monitors();
             let m = monitors.get(self.monitor as usize - 1).with_context(|| format!("there is no monitor {}", self.monitor))?;
             let (width, height) = (m.width.max(0) as usize, m.height.max(0) as usize);

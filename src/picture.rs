@@ -33,6 +33,19 @@ impl Picture {
         Some(sum.map(|s| (s / n) as u8))
     }
 
+    /// As [`Picture::at`], for a picture of a monitor a Display fills with
+    /// a `canvas` sized picture: the Display keeps the picture's
+    /// proportions, so on a monitor of another shape it is centred with
+    /// black bars, and the point is looked for inside it.
+    pub fn at_fitted(&self, (x, y): (u32, u32), canvas: (u32, u32)) -> Option<Rgba> {
+        let (cw, ch) = (canvas.0.max(1) as usize, canvas.1.max(1) as usize);
+        // The largest canvas-shaped area that fits, in whole pixels.
+        let (w, h) = if self.width * ch <= self.height * cw { (self.width, self.width * ch / cw) } else { (self.height * cw / ch, self.height) };
+        let px = (self.width - w) / 2 + x as usize * w / cw;
+        let py = (self.height - h) / 2 + y as usize * h / ch;
+        self.at((px as u32, py as u32), (self.width as u32, self.height as u32))
+    }
+
     /// The colour in the middle.
     pub fn middle(&self) -> Option<Rgba> {
         self.at((1, 1), (2, 2))
@@ -77,6 +90,26 @@ mod tests {
 
     fn solid(w: usize, h: usize, bgra: [u8; 4]) -> Picture {
         Picture { width: w, height: h, bgra: bgra.repeat(w * h) }
+    }
+
+    #[test]
+    fn a_point_is_found_inside_a_picture_shown_with_bars() {
+        // A 16 by 9 picture on a 16 by 10 monitor: bars of 10 rows above
+        // and below, white inside.
+        let (w, h) = (320usize, 200usize);
+        let mut monitor = solid(w, h, [0, 0, 0, 255]);
+        for y in 10..190 {
+            for x in 0..w {
+                monitor.bgra[(y * w + x) * 4..][..4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        // Near the picture's top edge: stretched to the monitor it would
+        // be read from the bar.
+        assert_eq!(monitor.at_fitted((640, 12), (1280, 720)), Some([255, 255, 255, 255]));
+        assert_eq!(monitor.at((640, 12), (1280, 720)).map(|c| c[0] < 255), Some(true));
+        // A monitor of the picture's own shape is read as before.
+        let same = solid(160, 90, [1, 2, 3, 255]);
+        assert_eq!(same.at_fitted((640, 360), (1280, 720)), same.at((640, 360), (1280, 720)));
     }
 
     #[test]
