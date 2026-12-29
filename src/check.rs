@@ -118,7 +118,7 @@ fn last_lines(text: &str, n: usize) -> String {
 }
 
 /// Whether the tools can be run together here.
-const RIG: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+const RIG: bool = cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows"));
 
 fn minutes(since: Instant) -> String {
     let s = since.elapsed().as_secs();
@@ -189,7 +189,7 @@ pub fn main(args: &[String]) -> Result<bool> {
     } else if !o.only.is_empty() {
         "Left out: only some of the repositories were asked for.".to_string()
     } else if !RIG {
-        format!("Not run: the rig that runs the tools together works on Linux and macOS only for now, and this is {}.", std::env::consts::OS)
+        format!("Not run: the rig that runs the tools together works on Linux, macOS and Windows only for now, and this is {}.", std::env::consts::OS)
     } else {
         let me = std::env::current_exe().context("finding this program")?;
         eprintln!("the tools together: building them");

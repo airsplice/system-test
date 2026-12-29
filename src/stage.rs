@@ -122,7 +122,7 @@ impl Stage {
                 // Display shows graphics over black.
                 let Some(shown) = &shown else { continue };
                 let want = point.color.as_deref().map_or([0, 0, 0], rgb);
-                match shown.as_ref().and_then(|p| p.at(at, self.canvas)) {
+                match shown.as_ref().and_then(|p| p.at_fitted(at, self.canvas)) {
                     None => out.push((Link::Shown, format!("Display shows no picture for Graphics {place}"))),
                     Some(c) if !near([c[0], c[1], c[2]], want, COLOR) => out.push((Link::Shown, format!("Display shows {} for Graphics {place}, not {}", hex(c), hex([want[0], want[1], want[2], 255])))),
                     Some(_) => {}

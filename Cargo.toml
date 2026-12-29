@@ -15,26 +15,34 @@ path = "src/main.rs"
 anyhow = "1"
 
 # The rig, which runs the tools together.
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # The tools' own file reader and OMT receiver, from the player checkout
 # beside this one, as the other tools use them.
 # Art-Net and sACN packets, as Lighting sends and Player receives them.
-airsplice-dmx = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-airsplice-omt = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-dmx = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
+airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
+airsplice-omt = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
 # The console's fixture library, from the lighting checkout: the festival
 # show patches real fixtures, and works out their bytes as the console does.
-airsplice-fixture = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-libc = "0.2"
+airsplice-fixture = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9.42"
 socket2 = { version = "0.6", features = ["all"] }
 
+# Signals to the tools, and what a process uses on a Mac.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+
 # Key presses and screen grabs on the X servers the tools run on.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["xtest"] }
+
+# Windows, monitors, key presses, screen grabs and what a process uses,
+# from Windows itself.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.dev.package."*"]
 # Decoding OMT pictures is unusably slow without optimisation.

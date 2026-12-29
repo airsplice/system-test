@@ -2,7 +2,7 @@
 //! with its own settings folder holding the show. On Linux each is on an
 //! X server of its own with nothing on it but that tool. On a Mac they
 //! share the desktop, and a Display is started only for a monitor it can
-//! have to itself.
+//! have to itself, and so it is on Windows.
 //!
 //! | Process | Does |
 //! |---|---|
@@ -43,6 +43,10 @@ pub const PLAYER_2_OSC: u16 = 8001;
 /// The tools, by the name of their repository and of their binary.
 pub const TOOLS: [(&str, &str); 4] = [("player", "airsplice-player"), ("lighting", "airsplice-lighting"), ("graphics", "airsplice-graphics"), ("display", "airsplice-display")];
 
+/// A tool's binary as its file is called: with `.exe` on Windows.
+fn file(binary: &str) -> String {
+    format!("{binary}{}", std::env::consts::EXE_SUFFIX)
+}
 
 /// The folder the rig works from: its show, its runs and what it builds.
 /// This repository, or the folder `AIRSPLICE_TEST_HOME` names when the
@@ -87,6 +91,18 @@ pub fn keep_dmx_here(path: &Path) -> Result<bool> {
         }
         None => Ok(false),
     }
+}
+
+/// A path as its file system gives it, without the `\\?\` Windows puts
+/// in front: a path with it takes no forward slashes and no `..`, and
+/// the tools join both onto the paths they are given.
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|rest| !rest.starts_with("UNC")) {
+        return Ok(PathBuf::from(rest));
+    }
+    Ok(path)
 }
 
 /// The folder holding this repository and the tools' repositories.
@@ -182,6 +198,7 @@ impl Tool {
         self.child.try_wait().ok().flatten().map(|s| s.to_string())
     }
 
+    #[cfg(unix)]
     fn signal(&self, signal: libc::c_int) {
         // SAFETY: a signal to a child this process started and still owns.
         unsafe { libc::kill(self.child.id() as i32, signal) };
@@ -189,10 +206,22 @@ impl Tool {
 
     /// Stop it dead for `time`, as a computer under heavy load or a
     /// stalled disk would, then let it carry on.
+    #[cfg(unix)]
     pub fn freeze(&self, time: Duration) {
         self.signal(libc::SIGSTOP);
         std::thread::sleep(time);
         self.signal(libc::SIGCONT);
+    }
+
+    /// Stop it dead for `time`, as a computer under heavy load or a
+    /// stalled disk would, then let it carry on. Windows has no signal
+    /// for it: the whole process is suspended (see `win`).
+    #[cfg(target_os = "windows")]
+    pub fn freeze(&self, time: Duration) {
+        use std::os::windows::io::AsRawHandle as _;
+        crate::win::suspend(self.child.as_raw_handle());
+        std::thread::sleep(time);
+        crate::win::resume(self.child.as_raw_handle());
     }
 
     /// Kill it with no warning, as a crash or a pulled plug would, and
@@ -212,11 +241,17 @@ impl Tool {
         return Screen::connect(&self.display);
         #[cfg(target_os = "macos")]
         return Ok(Screen::of(self.process.clone(), self.monitor));
+        #[cfg(target_os = "windows")]
+        return Ok(Screen::of(self.process.clone(), self.monitor));
     }
 
     fn stop(&mut self) {
         // Ask first, as closing the window would, so it saves what it keeps.
+        #[cfg(unix)]
         self.signal(libc::SIGTERM);
+        // Windows has no signal that asks: its windows are closed.
+        #[cfg(target_os = "windows")]
+        crate::win::close(self.child.id());
         let until = Instant::now() + Duration::from_secs(3);
         while Instant::now() < until && self.child.try_wait().ok().flatten().is_none() {
             std::thread::sleep(Duration::from_millis(50));
@@ -225,6 +260,7 @@ impl Tool {
         let _ = self.child.wait();
         let Some(server) = &mut self.server else { return };
         // Asked, the X server removes its socket; killed, it leaves it.
+        #[cfg(unix)]
         // SAFETY: a signal to a child this process started and still owns.
         unsafe { libc::kill(server.id() as i32, libc::SIGTERM) };
         let until = Instant::now() + Duration::from_secs(3);
@@ -257,8 +293,12 @@ pub struct Rig {
 
 /// Keeps the computer and its screens awake until it is killed. A Mac
 /// left alone starts its screen saver or sleeps its screens, and from
-/// then on the screen saver is what is read off every screen.
+/// then on the screen saver is what is read off every screen. Windows
+/// is asked itself and needs no program kept running: `Rig`'s end lets
+/// it sleep again.
 fn awake() -> Option<Child> {
+    #[cfg(target_os = "windows")]
+    crate::win::awake(true);
     if !cfg!(target_os = "macos") {
         return None;
     }
@@ -371,6 +411,8 @@ impl Drop for Rig {
             let _ = awake.kill();
             let _ = awake.wait();
         }
+        #[cfg(target_os = "windows")]
+        crate::win::awake(false);
         if let Some((mut bus, folder)) = self.bus.take() {
             let _ = bus.kill();
             let _ = bus.wait();
@@ -415,6 +457,11 @@ fn seed(show: &Show, config: &Path, name: &str, monitor: &str) -> Result<()> {
                 "remote": { "osc": true, "osc_port": if second { PLAYER_2_OSC } else { 8000 }, "dmx": true, "dmx_protocol": protocol, "dmx_universe": universe, "dmx_address": if second { 11 } else { 1 }, "dmx_wide_clip": false, "dmx_control": true, "dmx_intensity": true, "dmx_volume": true },
                 "sharing": { "omt": true, "width": w, "height": h },
             });
+            // `AIRSPLICE_TEST_UPSCALING=1`: Player upscales video drawn larger
+            // than it is, which is off unless a user switches it on.
+            if std::env::var_os("AIRSPLICE_TEST_UPSCALING").is_some_and(|v| v == "1") {
+                session["upscaling"] = json!(true);
+            }
             if second {
                 // The name the playlist shares under; the first Player has none.
                 session["playlist_name"] = json!(PLAYER_2);
@@ -501,11 +548,21 @@ fn places(screens: bool) -> Result<Vec<Place>> {
     Ok(places)
 }
 
-/// On a Mac a Display takes a whole monitor, so each is started only
-/// for a monitor beyond the main one: the second shows Player, the third
-/// Graphics, with `screens` the fourth the second Player and the fifth
-/// a second showing the first. `AIRSPLICE_TEST_DISPLAY=main` gives the main
-/// monitor to Player's, covering the desktop for the length of the run.
+/// Which Display gets which monitor (counted from 0, the main one) where
+/// a Display takes a whole monitor. The monitors beyond the main one go
+/// in order to Player's Display, Graphics', and with `screens` the second
+/// Player's and a second for the first Player. With `main`
+/// (`AIRSPLICE_TEST_DISPLAY=main`) the main monitor is given too, to the
+/// first Display left without one: Player's on a computer with one
+/// monitor, Graphics' with two. The desktop is covered for the run.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn displays(monitors: usize, main: bool, screens: bool) -> Vec<(&'static str, usize)> {
+    let names: &[&str] = if screens { &["display-player", "display-graphics", "display-player-2", "display-player-b"] } else { &["display-player", "display-graphics"] };
+    let free = (1..monitors).chain(main.then_some(0));
+    names.iter().copied().zip(free).collect()
+}
+
+/// On a Mac a Display takes a whole monitor: see [`displays`].
 #[cfg(target_os = "macos")]
 fn places(screens: bool) -> Result<Vec<Place>> {
     let monitors = crate::mac::monitors();
@@ -515,19 +572,27 @@ fn places(screens: bool) -> Result<Vec<Place>> {
         places.push(place("player-2", "airsplice-player", 0));
     }
     places.push(place("graphics", "airsplice-graphics", 0));
-    if std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main") {
-        places.push(place("display-player", "airsplice-display", 0));
-    } else if monitors.len() > 1 {
-        places.push(place("display-player", "airsplice-display", 1));
+    let main = std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main");
+    for (name, monitor) in displays(monitors.len(), main, screens) {
+        places.push(place(name, "airsplice-display", monitor));
     }
-    if monitors.len() > 2 {
-        places.push(place("display-graphics", "airsplice-display", 2));
+    places.push(place("lighting", "airsplice-lighting", 0));
+    Ok(places)
+}
+
+/// On Windows as on a Mac: see [`displays`].
+#[cfg(target_os = "windows")]
+fn places(screens: bool) -> Result<Vec<Place>> {
+    let monitors = crate::win::monitors();
+    let place = |name, binary, monitor: usize| Place { name, binary, monitor: monitor as u32 + 1, id: monitors.get(monitor).map(crate::win::Monitor::id).unwrap_or_default() };
+    let mut places = vec![place("player", "airsplice-player", 0)];
+    if screens {
+        places.push(place("player-2", "airsplice-player", 0));
     }
-    if screens && monitors.len() > 3 {
-        places.push(place("display-player-2", "airsplice-display", 3));
-    }
-    if screens && monitors.len() > 4 {
-        places.push(place("display-player-b", "airsplice-display", 4));
+    places.push(place("graphics", "airsplice-graphics", 0));
+    let main = std::env::var_os("AIRSPLICE_TEST_DISPLAY").is_some_and(|v| v == "main");
+    for (name, monitor) in displays(monitors.len(), main, screens) {
+        places.push(place(name, "airsplice-display", monitor));
     }
     places.push(place("lighting", "airsplice-lighting", 0));
     Ok(places)
@@ -538,8 +603,8 @@ impl Rig {
     /// `dir`; with `screens` a second Player and two more Displays too.
     pub fn start(show: &Show, binaries: &Path, dir: &Path, screens: bool) -> Result<Rig> {
         for (_, binary) in TOOLS {
-            if !binaries.join(binary).is_file() {
-                bail!("{} is not built: run `cargo run --release -- build` first, or pass --binaries", binaries.join(binary).display());
+            if !binaries.join(file(binary)).is_file() {
+                bail!("{} is not built: run `cargo run --release -- build` first, or pass --binaries", binaries.join(file(binary)).display());
             }
         }
         let places = places(screens)?;
@@ -591,8 +656,11 @@ impl Rig {
         };
         #[cfg(target_os = "macos")]
         let (bus, sound): (Helper, Helper) = (None, None);
+        // Windows has neither to run: the tools play into its own sound.
+        #[cfg(target_os = "windows")]
+        let (bus, sound): (Helper, Helper) = (None, None);
         // A computer's own sound keeps time, and so does a Mac's.
-        let sound_keeps_time = sound.is_some() || cfg!(target_os = "macos") || std::env::var_os("AIRSPLICE_TEST_SOUND").is_some_and(|v| v == "system");
+        let sound_keeps_time = sound.is_some() || cfg!(any(target_os = "macos", target_os = "windows")) || std::env::var_os("AIRSPLICE_TEST_SOUND").is_some_and(|v| v == "system");
         let mut rig = Rig { tools: Vec::new(), bus, sound, sound_keeps_time, awake: awake() };
         #[cfg(target_os = "linux")]
         let mut next = 90;
@@ -600,7 +668,13 @@ impl Rig {
             let home = dir.join("home").join(name);
             // Where each tool looks for what it keeps, under a home of
             // its own.
-            let config = if cfg!(target_os = "macos") { home.join("Library/Application Support") } else { home.join(".config") };
+            let config = if cfg!(target_os = "macos") {
+                home.join("Library/Application Support")
+            } else if cfg!(target_os = "windows") {
+                home.join("AppData").join("Roaming")
+            } else {
+                home.join(".config")
+            };
             seed(show, &config, name, &id)?;
             let log = dir.join(format!("{name}.log"));
             let mut env = common.clone();
@@ -619,7 +693,17 @@ impl Rig {
             };
             #[cfg(target_os = "macos")]
             let (server, display) = (None, String::new());
-            let command = Launch { binary: binaries.join(binary), dir: dir.to_path_buf(), env };
+            #[cfg(target_os = "windows")]
+            let (server, display) = {
+                // Windows says where a user's settings folder is without
+                // looking at the environment, so the tools are told where
+                // to keep theirs (airsplice-file's `config_dir`). The
+                // user's own folders are left where they are, since
+                // Windows itself keeps things in them (fonts, caches).
+                env.push(("AIRSPLICE_CONFIG_DIR".into(), config.clone().into()));
+                (None, String::new())
+            };
+            let command = Launch { binary: binaries.join(file(binary)), dir: dir.to_path_buf(), env };
             let child = command.spawn(&log)?;
             let process = Arc::new(AtomicU32::new(child.id()));
             rig.tools.push(Tool { name, display, log, child, server, process, monitor, command, starts: 1 });
@@ -631,6 +715,16 @@ impl Rig {
 #[cfg(test)]
 mod dmx_tests {
     use super::*;
+
+    #[test]
+    fn displays_take_the_monitors_beyond_the_main_one_and_it_too_when_asked() {
+        assert!(displays(1, false, false).is_empty());
+        assert_eq!(displays(1, true, false), [("display-player", 0)]);
+        assert_eq!(displays(2, false, false), [("display-player", 1)]);
+        assert_eq!(displays(2, true, false), [("display-player", 1), ("display-graphics", 0)]);
+        assert_eq!(displays(3, true, false), [("display-player", 1), ("display-graphics", 2)]);
+        assert_eq!(displays(5, false, true), [("display-player", 1), ("display-graphics", 2), ("display-player-2", 3), ("display-player-b", 4)]);
+    }
 
     #[test]
     fn a_show_that_broadcasts_art_net_is_made_to_keep_it_here() {
