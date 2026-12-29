@@ -457,6 +457,11 @@ fn seed(show: &Show, config: &Path, name: &str, monitor: &str) -> Result<()> {
                 "remote": { "osc": true, "osc_port": if second { PLAYER_2_OSC } else { 8000 }, "dmx": true, "dmx_protocol": protocol, "dmx_universe": universe, "dmx_address": if second { 11 } else { 1 }, "dmx_wide_clip": false, "dmx_control": true, "dmx_intensity": true, "dmx_volume": true },
                 "sharing": { "omt": true, "width": w, "height": h },
             });
+            // `AIRSPLICE_TEST_UPSCALING=1`: Player upscales video drawn larger
+            // than it is, which is off unless a user switches it on.
+            if std::env::var_os("AIRSPLICE_TEST_UPSCALING").is_some_and(|v| v == "1") {
+                session["upscaling"] = json!(true);
+            }
             if second {
                 // The name the playlist shares under; the first Player has none.
                 session["playlist_name"] = json!(PLAYER_2);

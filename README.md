@@ -128,6 +128,9 @@ to use the computer's own sound.
 `AIRSPLICE_TEST_NO_BUS=1` starts no session bus and hides any the
 computer has, to try the tools as they start on a machine without one.
 `AIRSPLICE_TEST_XVFB` names another Xvfb, with any options it needs.
+`AIRSPLICE_TEST_UPSCALING=1` switches on Player's upscaling, on every
+system: its own window then draws a film smaller than the window through
+the upscaler. The rig does not look at that window.
 `RUST_LOG` is passed to the tools (`warn` unless set).
 
 UDP port 6454 (Art-Net), UDP 8100 (Graphics' OSC) and TCP 6400 and up (OMT)
