@@ -21,7 +21,13 @@ const MEMORY_SLACK_PART: f64 = 0.15;
 /// start, so it cannot go further.
 const SOFTWARE_DRAWING_STEP: f64 = 48.0;
 const THREAD_SLACK: f64 = 8.0;
-const FILE_SLACK: f64 = 16.0;
+/// Open files a tool may gain. On Windows the count is every handle a
+/// process holds (events, threads, sections, registry keys), some 450 of
+/// them, and a tool started again part way through a run settles with
+/// some 15 more or fewer than it had: in six stress runs Display went from
+/// 436 or 438 to between 450 and 453, and by no more in a run six times as
+/// long.
+const FILE_SLACK: f64 = if cfg!(windows) { 48.0 } else { 16.0 };
 /// Lighting sends DMX 40 times a second; receivers give up on a source
 /// after a few seconds of silence.
 const DMX_SLOWEST: f64 = 30.0;
